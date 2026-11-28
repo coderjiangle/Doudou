@@ -52,7 +52,7 @@ class _CommandSpec:
 
 _COMMANDS: tuple[_CommandSpec, ...] = (
     _CommandSpec("/new", "/new", "开启新会话（换新的 thread，清空上下文）"),
-    _CommandSpec("/threads", "/threads", "查看历史会话并选择继续对话"),
+    _CommandSpec("/threads", "/threads", "打开历史会话选择框，继续之前的对话"),
     _CommandSpec(
         "/image",
         "/image [路径]",
@@ -290,9 +290,13 @@ class CliChannel:
             add_completion_border(self._prompt_session)
         return self._prompt_session
 
+    def _prompt_toolkit_available(self) -> bool:
+        """当前终端是否支持 prompt_toolkit 的交互组件。"""
+        return not self._prompt_toolkit_disabled and sys.stdin.isatty() and sys.stdout.isatty()
+
     async def _read_line(self) -> str:
         """读取一行输入；交互式终端用 prompt_toolkit，其他场景回退到 Rich。"""
-        if self._prompt_toolkit_disabled or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        if not self._prompt_toolkit_available():
             return await asyncio.to_thread(self.console.input, "[bold cyan]你 ›[/] ")
         try:
             session = self._get_prompt_session()
@@ -576,7 +580,7 @@ class CliChannel:
             self.console.print(f"[green]已开启新会话[/green] [dim]{thread_id}[/dim]")
             return True
         if name == "/threads":
-            await self._select_thread_command(conversation_id=conversation_id, selector=arg)
+            await self._select_thread_command(conversation_id=conversation_id)
             return True
         if name == "/image":
             await self._handle_image_command(arg)
@@ -622,36 +626,42 @@ class CliChannel:
             f"[dim]（{len(self._pending_images)}/{MAX_IMAGES}，下一条消息发送）[/dim]"
         )
 
-    async def _select_thread_command(self, *, conversation_id: str, selector: str) -> None:
+    async def _select_thread_command(self, *, conversation_id: str) -> None:
         threads = await self.runner.list_threads(limit=20)
         if not threads:
             self.console.print("[dim]暂无历史会话。[/dim]")
             return
+        if not self._prompt_toolkit_available():
+            self.console.print(
+                "[yellow]当前终端不支持悬浮选择框；请在交互式终端中使用 /threads。[/yellow]"
+            )
+            return
 
         current_id = self._active_threads.get(conversation_id)
-        if not selector:
-            render_threads_table(
-                self.console,
-                threads,
-                current_thread_id=current_id,
-                timezone_name=self.runner.settings.app.runtime.timezone,
-            )
-            try:
-                selector = (
-                    await asyncio.to_thread(
-                        self.console.input,
-                        "[dim]输入编号或会话 ID 继续对话（直接回车取消）：[/] ",
-                    )
-                ).strip()
-            except (EOFError, KeyboardInterrupt):
-                self.console.print()
-                return
-            if not selector:
-                return
+        options = _thread_options(
+            threads,
+            timezone_name=self.runner.settings.app.runtime.timezone,
+        )
+        from doudou.channels.cli_threads import select_thread_dialog
 
-        selected = resolve_thread_choice(threads, selector)
+        try:
+            selected_id = await asyncio.to_thread(
+                select_thread_dialog,
+                options,
+                current=current_id,
+            )
+        except (EOFError, KeyboardInterrupt):
+            self.console.print()
+            return
+        except Exception as exc:
+            logger.warning("cli.thread_dialog_failed", error=str(exc))
+            self.console.print(f"[yellow]打开会话选择框失败：{escape(str(exc))}[/yellow]")
+            return
+
+        if selected_id is None:
+            return
+        selected = next((item for item in threads if item.thread_id == selected_id), None)
         if selected is None:
-            self.console.print(f"[yellow]未找到匹配的历史会话：{selector}[/yellow]")
             return
         self.select_thread(conversation_id, selected.thread_id)
         await self.show_thread_preview(selected.thread_id)
@@ -802,6 +812,22 @@ def _format_thread_time(dt: datetime | None, timezone_name: str) -> str:
     except ZoneInfoNotFoundError:
         tz = ZoneInfo("UTC")
     return f"{dt.astimezone(tz):%Y-%m-%d %H:%M}"
+
+
+def _thread_options(
+    threads: Sequence[ThreadInfo],
+    *,
+    timezone_name: str,
+) -> list[tuple[str, str]]:
+    """把历史会话格式化成悬浮选择框里的 ``(thread_id, 展示文本)``。"""
+    return [
+        (
+            item.thread_id,
+            f"{item.thread_id}  {item.channel or '—'}  "
+            f"{item.message_count} 条  {_format_thread_time(item.updated_at, timezone_name)}",
+        )
+        for item in threads
+    ]
 
 
 def render_threads_table(

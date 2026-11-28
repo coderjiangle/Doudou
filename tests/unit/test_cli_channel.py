@@ -268,11 +268,11 @@ async def test_cli_channel_stops_live_on_run_end_before_runner_finally(
     )
 
 
-async def test_cli_channel_threads_command_lists_and_switches_thread(
+async def test_cli_channel_threads_command_uses_floating_selector(
     settings: Settings,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``/threads`` 应列出历史会话，选择编号后可继续在该会话对话。"""
+    """``/threads`` 应用悬浮框选择会话，不再打印表格或读取编号。"""
     model = ScriptedChatModel(
         steps=[
             AIMessage(content="收到一"),
@@ -292,16 +292,26 @@ async def test_cli_channel_threads_command_lists_and_switches_thread(
     tid2 = channel._active_threads["local"]
     assert tid1 != tid2
 
-    listed = await runner.list_threads()
-    tid1_index = next(i for i, item in enumerate(listed, start=1) if item.thread_id == tid1)
-    monkeypatch.setattr(console, "input", lambda _prompt="": str(tid1_index))
+    seen: list[tuple[list[tuple[str, str]], str | None]] = []
+
+    def fake_select(options: list[tuple[str, str]], *, current: str | None = None) -> str | None:
+        seen.append((options, current))
+        return tid1
+
+    monkeypatch.setattr(channel, "_prompt_toolkit_available", lambda: True)
+    monkeypatch.setattr("doudou.channels.cli_threads.select_thread_dialog", fake_select)
 
     keep_going = await channel._handle_command("/threads", conversation_id="local")
     assert keep_going is True
 
+    options, current = seen[0]
+    labels = dict(options)
+    assert current == tid2
+    assert tid1 in labels
+    assert tid2 in labels
+
     output = buf.getvalue()
-    assert "历史会话" in output
-    assert tid1 in output
+    assert "历史会话" not in output
     assert "已切换到会话" in output
     assert "第一条消息" in output
 
@@ -310,6 +320,34 @@ async def test_cli_channel_threads_command_lists_and_switches_thread(
     hist2 = [str(m.content) for m in await runner.history(tid2)]
     assert "回到第一条会话" in hist1
     assert "回到第一条会话" not in hist2
+
+
+async def test_cli_channel_threads_command_cancel_keeps_thread(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """取消悬浮框时不应切换当前会话。"""
+    model = ScriptedChatModel(steps=[AIMessage(content="收到一"), AIMessage(content="收到二")])
+    bundle = build_agent(settings, model=model, extra_tools=())
+    runner = AgentRunner(bundle)
+    console, buf = _make_plain_console()
+    channel = CliChannel(runner, stream=False, console=console)
+
+    await channel.ask("第一条消息")
+    await channel._handle_command("/new", conversation_id="local")
+    await channel.ask("第二条消息")
+    tid2 = channel._active_threads["local"]
+
+    monkeypatch.setattr(channel, "_prompt_toolkit_available", lambda: True)
+    monkeypatch.setattr(
+        "doudou.channels.cli_threads.select_thread_dialog",
+        lambda _options, *, current=None: None,
+    )
+
+    assert await channel._handle_command("/threads", conversation_id="local") is True
+
+    assert channel._active_threads["local"] == tid2
+    assert "已切换到会话" not in buf.getvalue()
 
 
 async def test_cli_channel_help_lists_commands(settings: Settings) -> None:

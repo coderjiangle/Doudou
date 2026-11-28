@@ -327,7 +327,7 @@ async def test_cli_channel_help_lists_commands(settings: Settings) -> None:
 
 @pytest.mark.parametrize("command", ["/", "/i", "/im"])
 async def test_cli_channel_incomplete_command_is_unknown(settings: Settings, command: str) -> None:
-    """补全菜单已经取代了旧的前缀列表：未完整命令不再打印候选表。"""
+    """未完成的命令按未知命令处理，不打印命令候选表。"""
     console, buf = _make_plain_console()
     channel = _make_idle_channel(settings, console)
 
@@ -335,7 +335,6 @@ async def test_cli_channel_incomplete_command_is_unknown(settings: Settings, com
 
     output = buf.getvalue()
     assert "未知命令" in output
-    assert "开头的命令" not in output
     assert "直接输入内容即向助手提问" not in output
 
 

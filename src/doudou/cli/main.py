@@ -17,6 +17,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from doudou.agent.factory import AgentBundle, build_agent
+from doudou.agent.messages import MAX_IMAGES
 from doudou.agent.models import ModelBuildError, credential_hint, has_credential, parse_spec
 from doudou.agent.react import ApprovalHook, RunResult
 from doudou.channels.cli_channel import (
@@ -648,7 +649,11 @@ def ask(
     ] = None,
     image: Annotated[
         list[Path] | None,
-        typer.Option("--image", "-i", help="随消息发送的本地图片，可重复，最多 4 张。"),
+        typer.Option(
+            "--image",
+            "-i",
+            help=f"随消息发送的本地图片，可重复，最多 {MAX_IMAGES} 张。",
+        ),
     ] = None,
     model: ModelOption = None,
     conversation: Annotated[str, typer.Option("--conversation", "-c", help="会话标识。")] = "local",

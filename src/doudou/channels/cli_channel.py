@@ -56,7 +56,8 @@ _COMMANDS: tuple[_CommandSpec, ...] = (
     _CommandSpec(
         "/image",
         "/image [路径]",
-        "附加本地图片到下一轮消息（最多 4 张）；不带路径时查看待发送图片，/image clear 清空",
+        f"附加本地图片到下一轮消息（最多 {MAX_IMAGES} 张）；"
+        "不带路径时查看待发送图片，/image clear 清空",
     ),
     _CommandSpec("/tools", "/tools", "列出已装载的工具"),
     _CommandSpec("/help", "/help", "显示本帮助"),
@@ -284,7 +285,6 @@ class CliChannel:
                 auto_suggest=AutoSuggestFromHistory(),
                 history=InMemoryHistory(),
                 key_bindings=build_key_bindings(),
-                reserve_space_for_menu=6,
                 style=PROMPT_STYLE,
             )
             add_completion_border(self._prompt_session)
@@ -590,7 +590,7 @@ class CliChannel:
         if not arg:
             if not self._pending_images:
                 self.console.print(
-                    "[dim]用法：/image <图片路径>（可多次附加，最多 4 张）；"
+                    f"[dim]用法：/image <图片路径>（可多次附加，最多 {MAX_IMAGES} 张）；"
                     "/image clear 清空待发送图片。[/dim]"
                 )
                 return

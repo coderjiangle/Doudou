@@ -116,7 +116,7 @@ def add_completion_border(session: PromptSession[Any]) -> None:
                 ConditionalContainer(
                     VSplit(
                         [
-                            Frame(menu, style="class:completion-menu.frame"),
+                            Frame(menu),
                             Window(),
                         ]
                     ),

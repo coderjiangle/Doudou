@@ -96,3 +96,8 @@ api ──────┼──▶ gateway ──▶ agent ──▶ (tools / mc
 
 Conventional Commits：`feat|fix|docs|refactor|test|chore|build|ci(scope): 描述`。
 每个 PR 需通过 `make lint` 与 `make test`。
+
+## 通用规范
+1. 新的功能实现，要最小修改，不要擅自扩展功能。
+2. 删除旧功能，不止要删除对外入口代码，还要分析该功能的全链路，没有其他地方使用的代码，一定要删除。
+3. 除非开发人员要求，明确开发兼容代码，否则对功能修改的时候要删除对旧功能的支持，实在拿不准就向人类询问。

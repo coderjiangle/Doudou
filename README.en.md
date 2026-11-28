@@ -49,6 +49,7 @@ See the [image input guide](docs/configuration.md#6-图片输入) for API and pe
 | **Wake-word voice** | Local `sherpa-onnx` KWS + Silero VAD standby; no audio uploaded before wake | `doudou.channels.voice` |
 | Voice conversation | DeepSeek ASR after wake + WebSocket TTS streamed as text arrives | `doudou.channels.voice` |
 | Voice barge-in | Say an interrupt phrase; in a Windows terminal press Space / Enter / Esc to stop instantly | `doudou.channels.voice` |
+| Image input | Web file picker / pasted screenshots, Feishu images, CLI `--image` / `/image`, history replay | `doudou.agent.messages` |
 | Message bus | Serial within a conversation, concurrent across conversations, rejects backlog | `doudou.gateway.bus` |
 | MCP tools | stdio / http / sse, narrowed tool surface + graceful degradation | `doudou.mcp` |
 | Progressive skill loading | Index injected + `read_skill` on demand + hot reload | `doudou.skills` |
@@ -579,9 +580,10 @@ uv run doudou voice [--no-confirm]         # start the always-on voice assistant
 uv run doudou voice devices                # list microphone & speaker devices
 uv run doudou voice download-models        # pre-download local VAD/KWS models
 uv run doudou serve                        # start the HTTP service
-uv run doudou chat                         # interactive terminal chat
+uv run doudou chat                         # interactive terminal chat (type / for command menu)
 uv run doudou ask "question"               # single-turn chat
 uv run doudou ask "question" --quiet       # single turn, answer only
+uv run doudou ask "What is this?" --image a.png # single turn with images (repeat -i, up to 4)
 uv run doudou tools list [--args]          # list tools
 uv run doudou tools show now               # inspect one tool
 uv run doudou skills list                  # list discovered skills

@@ -540,7 +540,7 @@ uv run doudou voice [--no-confirm]         # 启动本地常驻语音助手（�
 uv run doudou voice devices                # 列出本机麦克风与音箱设备
 uv run doudou voice download-models        # 预下载本地语音唤醒与 VAD 模型
 uv run doudou serve                        # 启动 HTTP 服务
-uv run doudou chat                         # 终端交互式对话
+uv run doudou chat                         # 终端交互式对话（输入 / 弹出命令菜单）
 uv run doudou ask "问题"                    # 单轮对话
 uv run doudou ask "问题" --quiet            # 单轮，只输出答复
 uv run doudou ask "这是什么？" --image a.png # 单轮带图片（可重复 -i，最多 4 张）

@@ -306,7 +306,8 @@ uv run doudou chat
 ```
 
 - 每条最多 4 张，每张最多 5 MiB；仅接受 PNG、JPEG、GIF、WebP 的内嵌 base64 图片。
-- 服务端检查大小、base64 和图片格式签名，不从任意 URL 或本地路径加载图片。
+- 服务端检查大小、base64 和图片格式签名，不从任意 URL 或本地路径加载图片；
+  CLI 的 `--image` / `/image` 是在客户端读取本地文件后以 data URL 发送。
 - `message` 可以为空，但文字与图片不能同时为空。超限或格式不符返回 422。
 - 历史接口保持 `content` 为文字，并通过 `images` 数组返回图片 data URL。
   图片内容与文字一同持久化，旧的纯文字数据无需迁移。

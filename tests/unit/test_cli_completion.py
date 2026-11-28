@@ -10,8 +10,15 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.layout.containers import Window
+from prompt_toolkit.layout.containers import (
+    ConditionalContainer,
+    FloatContainer,
+    HSplit,
+    VSplit,
+    Window,
+)
 from prompt_toolkit.layout.layout import walk
+from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.output import DummyOutput
 
 from doudou.channels.cli_completion import (
@@ -82,8 +89,8 @@ def test_other_commands_do_not_complete_paths(tmp_path: Path) -> None:
     assert _complete(completer, f"/threads {tmp_path.as_posix()}/") == []
 
 
-def test_completion_menu_gets_border() -> None:
-    """补全浮层应被 Frame 包裹，出现 ``frame.border`` 窗口。"""
+def test_completion_menu_gets_border_and_sits_above_prompt() -> None:
+    """补全菜单应移到输入行上方，被 Frame 包裹，且不再作为浮层。"""
     with create_pipe_input() as pipe:
         session: PromptSession[str] = PromptSession(
             message="> ",
@@ -95,13 +102,27 @@ def test_completion_menu_gets_border() -> None:
         )
         add_completion_border(session)
 
+        containers = list(walk(session.layout.container))
         border_windows = [
             item
-            for item in walk(session.layout.container)
+            for item in containers
             if isinstance(item, Window) and "frame.border" in str(item.style)
         ]
+        main_body = next(
+            item.content
+            for item in containers
+            if isinstance(item, FloatContainer) and isinstance(item.content, HSplit)
+        )
 
     assert border_windows
+    assert isinstance(main_body.children[0], ConditionalContainer)
+    assert isinstance(main_body.children[0].content, VSplit)
+    assert not any(
+        isinstance(floating.content, CompletionsMenu)
+        for item in containers
+        if isinstance(item, FloatContainer)
+        for floating in item.floats
+    )
 
 
 async def _wait_for(predicate: Callable[[], bool], *, max_wait: float = 2.0) -> None:

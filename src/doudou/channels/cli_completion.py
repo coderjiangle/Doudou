@@ -9,7 +9,13 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion, PathCompleter
 from prompt_toolkit.document import Document
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
-from prompt_toolkit.layout.containers import ConditionalContainer, FloatContainer
+from prompt_toolkit.layout.containers import (
+    ConditionalContainer,
+    FloatContainer,
+    HSplit,
+    VSplit,
+    Window,
+)
 from prompt_toolkit.layout.layout import walk
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.styles import Style
@@ -89,7 +95,11 @@ def build_key_bindings() -> KeyBindings:
 
 
 def add_completion_border(session: PromptSession[Any]) -> None:
-    """把补全菜单的浮层套上 ``Frame``，形成一圈可见边框。"""
+    """把补全菜单移到输入行上方，并套上 ``Frame`` 边框。
+
+    prompt_toolkit 默认把补全菜单作为浮层放在光标下方；这里把它从浮层移到
+    输入行的 HSplit 前面，菜单就会在输入行上方展开，同时仍然受原 Filter 控制。
+    """
     for container in walk(session.layout.container):
         if not isinstance(container, FloatContainer):
             continue
@@ -97,12 +107,25 @@ def add_completion_border(session: PromptSession[Any]) -> None:
             menu = floating.content
             if not isinstance(menu, CompletionsMenu):
                 continue
-            # 补全菜单本身用 Filter 控制显隐；外层 Frame 必须共用同一个 Filter，
-            # 否则没有候选时也会在光标处留下一圈空框。
-            floating.content = ConditionalContainer(
-                Frame(menu, style="class:completion-menu.frame"),
-                filter=menu.filter,
+            body = container.content
+            if not isinstance(body, HSplit):
+                continue
+            container.floats.remove(floating)
+            body.children.insert(
+                0,
+                ConditionalContainer(
+                    VSplit(
+                        [
+                            Frame(menu, style="class:completion-menu.frame"),
+                            Window(),
+                        ]
+                    ),
+                    filter=menu.filter,
+                ),
             )
+            # 菜单已经移到上方，不再需要为“下方浮层”预留输入行空间。
+            session.reserve_space_for_menu = 0
+            return
 
 
 __all__ = [

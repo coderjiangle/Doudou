@@ -99,19 +99,31 @@ def _parse_thread_items(raw_threads: Any) -> list[ThreadInfo]:
 
 def _build_message(raw: dict[str, Any]) -> BaseMessage:
     role = str(raw.get("role") or "human")
-    content = str(raw.get("content") or "")
+    text = str(raw.get("content") or "")
     if role == "ai":
-        return AIMessage(content=content, tool_calls=raw.get("tool_calls") or [])
+        return AIMessage(content=text, tool_calls=raw.get("tool_calls") or [])
     if role == "system":
-        return SystemMessage(content=content)
+        return SystemMessage(content=text)
     if role == "tool":
         return ToolMessage(
-            content=content,
+            content=text,
             tool_call_id=str(raw.get("tool_call_id") or ""),
             name=raw.get("name"),
             status="error" if raw.get("status") == "error" else "success",
         )
-    return HumanMessage(content=content)
+    raw_images = raw.get("images")
+    images = (
+        [str(item) for item in raw_images if isinstance(item, str)]
+        if isinstance(raw_images, list)
+        else []
+    )
+    if not images:
+        return HumanMessage(content=text)
+    blocks: list[str | dict[Any, Any]] = []
+    if text:
+        blocks.append({"type": "text", "text": text})
+    blocks.extend({"type": "image_url", "image_url": {"url": url}} for url in images)
+    return HumanMessage(content=blocks)
 
 
 def _decode_sse_payload(data_lines: list[str]) -> dict[str, Any] | None:

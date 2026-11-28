@@ -10,9 +10,10 @@ wake-word voice channel**: say "豆豆" to start a conversation — audio never 
 until the wake word fires, and you can interrupt playback at any time. It exposes REST / SSE
 endpoints through **FastAPI** when you need a network service.
 
-Image input is supported in the Web chat (file picker and pasted screenshots) and
-Feishu (image messages and rich-text images). Use a vision-capable model. Each message
-accepts up to 4 PNG/JPEG/GIF/WebP images, up to 5 MiB each. CLI input remains text-only.
+Image input is supported in the Web chat (file picker and pasted screenshots), Feishu
+(image messages and rich-text images), and the CLI (`--image` for one-shot ask, `/image`
+in the interactive REPL). Use a vision-capable model. Each message accepts up to 4
+PNG/JPEG/GIF/WebP images, up to 5 MiB each.
 See the [image input guide](docs/configuration.md#6-图片输入) for API and permission details.
 
 > Doudou is named after my adorable Chinese rural dog (Zhonghua Tianyuan). I hope this assistant
@@ -37,7 +38,7 @@ See the [image input guide](docs/configuration.md#6-图片输入) for API and pe
 | ReAct loop | Built in-house: reason → call tools → observe → converge | `doudou.agent.react` |
 | Tool calling | LangChain `@tool` + registry assembly | `doudou.tools` |
 | Multi-turn sessions | Conversation→thread mapping + in-memory history | `doudou.gateway` |
-| CLI channel | rich-rendered streaming output and tool logs | `doudou.channels.cli_channel` |
+| CLI channel | rich-rendered streaming output, tool logs and `/` command menu | `doudou.channels.cli_channel` |
 | Human in the loop | `interrupt_on` + terminal confirmation | `doudou.agent.react` |
 | HTTP API | FastAPI + SSE + persistence + Bearer auth | `doudou.api` |
 | Session persistence | Messages / threads / channel bindings stored; resume after restart | `doudou.storage` |

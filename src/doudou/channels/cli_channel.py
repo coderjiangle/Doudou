@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain_core.messages import BaseMessage
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.prompt import Confirm
 from rich.status import Status
 from rich.table import Table
 
 from doudou.agent.events import RunEvent
+from doudou.agent.messages import MAX_IMAGE_BYTES, MAX_IMAGES, ImageInput
 from doudou.agent.react import ApprovalHook, RunResult, ToolApprovalRequest
 from doudou.channels.base import InboundMessage, OutboundMessage
 from doudou.gateway.history import ThreadInfo
@@ -27,20 +31,61 @@ from doudou.gateway.schema import RunRequest
 from doudou.observability.logging import get_logger
 from doudou.utils.text import content_to_text, truncate
 
+if TYPE_CHECKING:
+    from prompt_toolkit import PromptSession
+
 logger = get_logger(__name__)
 
 DEFAULT_CONVERSATION = "local"
 MAX_TOOL_RESULT_CHARS = 300
+MAX_IMAGE_MIB = MAX_IMAGE_BYTES // (1024 * 1024)
 
-_HELP = """\
-[b]可用命令[/b]
-  /new           开启新会话（换新的 thread，清空上下文）
-  /threads       查看历史会话并选择继续对话
-  /tools         列出已装载的工具
-  /help          显示本帮助
-  /exit          退出
 
-直接输入内容即向助手提问。"""
+@dataclass(frozen=True, slots=True)
+class _CommandSpec:
+    """REPL 斜杠命令的展示信息。"""
+
+    name: str
+    usage: str
+    description: str
+
+
+_COMMANDS: tuple[_CommandSpec, ...] = (
+    _CommandSpec("/new", "/new", "开启新会话（换新的 thread，清空上下文）"),
+    _CommandSpec("/threads", "/threads", "查看历史会话并选择继续对话"),
+    _CommandSpec(
+        "/image",
+        "/image [路径]",
+        "附加本地图片到下一轮消息（最多 4 张）；不带路径时查看待发送图片，/image clear 清空",
+    ),
+    _CommandSpec("/tools", "/tools", "列出已装载的工具"),
+    _CommandSpec("/help", "/help", "显示本帮助"),
+    _CommandSpec("/exit", "/exit", "退出"),
+    _CommandSpec("/quit", "/quit", "退出（同 /exit）"),
+)
+
+
+def _render_commands(console: Console, commands: Sequence[_CommandSpec], *, title: str) -> None:
+    """以表格列出命令与说明，供 ``/help`` 使用。"""
+    console.print(f"[bold]{escape(title)}[/bold]")
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("命令", style="bold")
+    table.add_column("说明", style="dim")
+    for spec in commands:
+        table.add_row(escape(spec.usage), escape(spec.description))
+    console.print(table)
+
+
+class CliImageError(ValueError):
+    """CLI 读取或校验本地图片失败。"""
+
+
+@dataclass(slots=True)
+class _PendingImage:
+    """等待随下一条消息发送的本地图片。"""
+
+    path: str
+    image: ImageInput
 
 
 @dataclass(slots=True)
@@ -67,6 +112,48 @@ class _RenderState:
 
 #: 流式 ``Live`` 刷新的最小间隔（秒），兼顾跟手度与大代码块重绘开销。
 _LIVE_REFRESH_INTERVAL = 0.04
+
+
+async def load_image_file(path: Path) -> ImageInput:
+    """读取本地图片并转成可随消息发送的 ``ImageInput``。
+
+    终端只能接收文件路径，不能直接粘贴图片二进制；这里用 ``to_thread`` 读取，
+    并复用 :class:`ImageInput` 的格式与大小校验，避免 CLI 与通道各写一套规则。
+    """
+    resolved = await asyncio.to_thread(path.expanduser)
+    try:
+        stat = await asyncio.to_thread(resolved.stat)
+    except OSError as exc:
+        raise CliImageError(f"无法读取图片 {resolved}：{exc}") from exc
+    if not stat.st_size:
+        raise CliImageError(f"图片为空：{resolved}")
+    if stat.st_size > MAX_IMAGE_BYTES:
+        raise CliImageError(f"单张图片不能超过 {MAX_IMAGE_MIB} MiB：{resolved}")
+    try:
+        data = await asyncio.to_thread(resolved.read_bytes)
+    except OSError as exc:
+        raise CliImageError(f"无法读取图片 {resolved}：{exc}") from exc
+    try:
+        image = ImageInput.from_bytes(data)
+    except ValueError as exc:
+        raise CliImageError(f"图片不可用 {resolved}：{exc}") from exc
+    logger.debug("cli.image_loaded", path=str(resolved), bytes=len(data))
+    return image
+
+
+async def load_image_files(paths: Sequence[Path]) -> tuple[ImageInput, ...]:
+    """读取一组图片；超过单条消息上限时直接拒绝。"""
+    if len(paths) > MAX_IMAGES:
+        raise CliImageError(f"每条消息最多支持 {MAX_IMAGES} 张图片。")
+    return tuple([await load_image_file(path) for path in paths])
+
+
+def _strip_path_quotes(value: str) -> str:
+    """去掉终端拖拽路径时常见的成对引号，保留 Windows 反斜杠原样。"""
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1]
+    return text
 
 
 class CliChannel:
@@ -100,6 +187,9 @@ class CliChannel:
         self.render_markdown = render_markdown
         self._state = _RenderState()
         self._active_threads: dict[str, str] = {}
+        self._pending_images: list[_PendingImage] = []
+        self._prompt_session: PromptSession[str] | None = None
+        self._prompt_toolkit_disabled = False
 
     # ---------------------------------------------------------------- Channel 协议
 
@@ -127,13 +217,29 @@ class CliChannel:
         self.console.print(f"[green]已切换到会话[/green] [dim]{thread_id}[/dim]")
         print_thread_preview(self.console, messages)
 
-    async def ask(self, text: str, *, conversation_id: str = DEFAULT_CONVERSATION) -> RunResult:
+    async def ask(
+        self,
+        text: str,
+        *,
+        conversation_id: str = DEFAULT_CONVERSATION,
+        images: Sequence[ImageInput] = (),
+    ) -> RunResult:
         """跑一轮对话并渲染结果。"""
+        if len(images) > MAX_IMAGES:
+            raise CliImageError(f"每条消息最多支持 {MAX_IMAGES} 张图片。")
+        if images:
+            logger.info(
+                "cli.ask_with_images",
+                conversation_id=conversation_id,
+                images=len(images),
+                text_chars=len(text),
+            )
         request = RunRequest(
             text=text,
             conversation_id=conversation_id,
             channel=self.name,
             thread_id=self._active_threads.get(conversation_id),
+            images=tuple(images),
         )
         thread_id = await self.runner.resolve_thread(request)
         self._state.reset()
@@ -154,26 +260,76 @@ class CliChannel:
         self._finish(result)
         return result
 
+    def _get_prompt_session(self) -> PromptSession[str]:
+        """按需创建带命令补全的输入会话（只在交互式终端使用）。"""
+        if self._prompt_session is None:
+            from prompt_toolkit import PromptSession
+            from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+            from prompt_toolkit.formatted_text import HTML
+            from prompt_toolkit.history import InMemoryHistory
+
+            from doudou.channels.cli_completion import (
+                PROMPT_STYLE,
+                SlashCommandCompleter,
+                add_completion_border,
+                build_key_bindings,
+            )
+
+            self._prompt_session = PromptSession(
+                message=HTML("<ansicyan><b>你 ›</b></ansicyan> "),
+                completer=SlashCommandCompleter(
+                    [(spec.name, spec.description) for spec in _COMMANDS]
+                ),
+                complete_while_typing=True,
+                auto_suggest=AutoSuggestFromHistory(),
+                history=InMemoryHistory(),
+                key_bindings=build_key_bindings(),
+                reserve_space_for_menu=6,
+                style=PROMPT_STYLE,
+            )
+            add_completion_border(self._prompt_session)
+        return self._prompt_session
+
+    async def _read_line(self) -> str:
+        """读取一行输入；交互式终端用 prompt_toolkit，其他场景回退到 Rich。"""
+        if self._prompt_toolkit_disabled or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return await asyncio.to_thread(self.console.input, "[bold cyan]你 ›[/] ")
+        try:
+            session = self._get_prompt_session()
+            return await asyncio.to_thread(session.prompt)
+        except EOFError:
+            raise
+        except Exception as exc:
+            # 少数终端（mintty、部分 IDE 终端）无法建立 Windows 控制台；
+            # 补全只是增强体验，不能让它把整个对话打断。
+            self._prompt_toolkit_disabled = True
+            self._prompt_session = None
+            logger.warning("cli.prompt_toolkit_failed", error=str(exc))
+            return await asyncio.to_thread(self.console.input, "[bold cyan]你 ›[/] ")
+
     async def repl(self, *, conversation_id: str = DEFAULT_CONVERSATION) -> None:
         """交互式多轮对话循环。"""
         self._print_banner()
 
         while True:
             try:
-                raw = await asyncio.to_thread(self.console.input, "[bold cyan]你 ›[/] ")
+                raw = await self._read_line()
             except (EOFError, KeyboardInterrupt):
                 self.console.print()
                 break
 
             text = raw.strip()
-            if not text:
-                continue
             if text.startswith("/"):
                 if not await self._handle_command(text, conversation_id=conversation_id):
                     break
                 continue
+            # 没有文字但已附加图片时允许直接回车发送纯图片消息。
+            if not text and not self._pending_images:
+                continue
 
-            result = await self.ask(text, conversation_id=conversation_id)
+            images = tuple(item.image for item in self._pending_images)
+            result = await self.ask(text, conversation_id=conversation_id, images=images)
+            self._pending_images.clear()
             if result.ok:
                 self.console.print(f"[dim]（{result.steps} 步，{_usage_text(result.usage)}）[/dim]")
             self.console.print()
@@ -193,6 +349,7 @@ class CliChannel:
             conversation_id=message.session_key,
             channel=self.name,
             user_id=message.user_id,
+            images=message.images,
         )
         thread_id = await self.runner.resolve_thread(request)
         self._state.reset()
@@ -388,7 +545,13 @@ class CliChannel:
             f"[bold]{self.runner.settings.app.agent.name}[/bold] "
             f"[dim]· 模型 {self.runner.model_label} · {self.runner.tool_count} 个工具[/dim]"
         )
-        self.console.print("[dim]输入 /help 查看命令，/exit 退出。[/dim]\n")
+        self.console.print("[dim]输入 / 弹出命令菜单，/exit 退出。[/dim]\n")
+
+    def _show_help(self) -> None:
+        _render_commands(self.console, _COMMANDS, title="可用命令")
+        self.console.print(
+            "[dim]直接输入内容即向助手提问；已附加图片时直接回车可只发送图片。[/dim]"
+        )
 
     async def _handle_command(self, command: str, *, conversation_id: str) -> bool:
         """处理斜杠命令；返回 ``False`` 表示应退出 REPL。
@@ -402,7 +565,7 @@ class CliChannel:
         if name in {"/exit", "/quit"}:
             return False
         if name == "/help":
-            self.console.print(_HELP)
+            self._show_help()
             return True
         if name == "/tools":
             await self._print_tools()
@@ -415,9 +578,49 @@ class CliChannel:
         if name == "/threads":
             await self._select_thread_command(conversation_id=conversation_id, selector=arg)
             return True
+        if name == "/image":
+            await self._handle_image_command(arg)
+            return True
 
-        self.console.print(f"[yellow]未知命令：{name}（/help 查看可用命令）[/yellow]")
+        self.console.print(f"[yellow]未知命令：{escape(name)}（/help 查看可用命令）[/yellow]")
         return True
+
+    async def _handle_image_command(self, arg: str) -> None:
+        """暂存本地图片，等用户下一条消息一起发送。"""
+        if not arg:
+            if not self._pending_images:
+                self.console.print(
+                    "[dim]用法：/image <图片路径>（可多次附加，最多 4 张）；"
+                    "/image clear 清空待发送图片。[/dim]"
+                )
+                return
+            names = "、".join(item.path for item in self._pending_images)
+            self.console.print(
+                f"[dim]待发送图片（{len(self._pending_images)}/{MAX_IMAGES}）："
+                f"{escape(names)}[/dim]"
+            )
+            return
+
+        if arg.lower() in {"clear", "清空"}:
+            self._pending_images.clear()
+            self.console.print("[green]已清空待发送图片。[/green]")
+            return
+
+        if len(self._pending_images) >= MAX_IMAGES:
+            self.console.print(f"[yellow]每条消息最多支持 {MAX_IMAGES} 张图片。[/yellow]")
+            return
+
+        path_text = _strip_path_quotes(arg)
+        try:
+            image = await load_image_file(Path(path_text))
+        except CliImageError as exc:
+            self.console.print(f"[bold red]✗ {escape(str(exc))}[/]")
+            return
+        self._pending_images.append(_PendingImage(path=path_text, image=image))
+        self.console.print(
+            f"[green]已附加图片[/green] [dim]{escape(path_text)}[/dim] "
+            f"[dim]（{len(self._pending_images)}/{MAX_IMAGES}，下一条消息发送）[/dim]"
+        )
 
     async def _select_thread_command(self, *, conversation_id: str, selector: str) -> None:
         threads = await self.runner.list_threads(limit=20)
@@ -656,7 +859,7 @@ def print_thread_preview(
     for msg in messages:
         if msg.type not in {"human", "ai"}:
             continue
-        text = " ".join(content_to_text(msg.content).split())
+        text = _preview_content(msg.content)
         if not text:
             continue
         label = "你" if msg.type == "human" else "助手"
@@ -668,6 +871,22 @@ def print_thread_preview(
         console.print(f"[dim]  {label}：{preview}[/dim]")
 
 
+def _preview_content(content: str | list[Any] | None) -> str:
+    """把历史消息拍平成单行预览；纯图片消息用占位标记表示。"""
+    text = " ".join(content_to_text(content).split())
+    if not isinstance(content, list):
+        return text
+    count = sum(
+        1
+        for block in content
+        if isinstance(block, dict) and block.get("type") in {"image", "image_url"}
+    )
+    if not count:
+        return text
+    marker = f"[图片×{count}]"
+    return f"{text} {marker}".strip()
+
+
 def _usage_text(usage: dict[str, int]) -> str:
     parts = [f"{key}={value}" for key, value in usage.items() if key.endswith("_tokens")]
     return "、".join(parts) if parts else "无用量统计"
@@ -676,7 +895,10 @@ def _usage_text(usage: dict[str, int]) -> str:
 __all__ = [
     "DEFAULT_CONVERSATION",
     "CliChannel",
+    "CliImageError",
     "description_summary",
+    "load_image_file",
+    "load_image_files",
     "make_approval_hook",
     "make_auto_approve_hook",
     "print_thread_preview",

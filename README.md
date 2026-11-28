@@ -27,7 +27,7 @@
 | ReAct 循环 | 自研：推理 → 工具调用 → 观察 → 收敛 | `doudou.agent.react` |
 | 工具调用 | LangChain `@tool` + 注册表装配 | `doudou.tools` |
 | 多轮会话 | 会话→thread 映射 + 内存历史 | `doudou.gateway` |
-| CLI 通道 | rich 渲染流式输出与工具日志 | `doudou.channels.cli_channel` |
+| CLI 通道 | rich 渲染流式输出、工具日志与 `/` 命令补全菜单 | `doudou.channels.cli_channel` |
 | 人在回路 | `interrupt_on` + 终端确认 | `doudou.agent.react` |
 | HTTP API | FastAPI + SSE + 落库 + Bearer 鉴权 | `doudou.api` |
 | 会话持久化 | 消息/线程/渠道绑定落库，重启可续 | `doudou.storage` |
@@ -38,7 +38,7 @@
 | **语音唤醒** | 本地 `sherpa-onnx` KWS + Silero VAD 离线监听；未唤醒不上传音频 | `doudou.channels.voice` |
 | 语音对话 | 唤醒后 DeepSeek ASR 转写 + WebSocket TTS 边生成边播报 | `doudou.channels.voice` |
 | 语音打断 | 播报中说打断词；Windows 终端可按 Space / Enter / Esc 立即打断 | `doudou.channels.voice` |
-| 图片输入 | Web 选图 / 粘贴截图、飞书图片 / 富文本图片、历史回放 | `doudou.agent.messages` |
+| 图片输入 | Web 选图 / 粘贴截图、飞书图片 / 富文本图片、CLI `--image` / `/image`、历史回放 | `doudou.agent.messages` |
 | 消息总线 | 按会话串行、跨会话并发、积压拒绝 | `doudou.gateway.bus` |
 | MCP 工具 | stdio / http / sse，工具面收敛 + 失败降级 | `doudou.mcp` |
 | Skill 渐进式加载 | 索引注入 + `read_skill` 按需读 + 热重载 | `doudou.skills` |
@@ -543,6 +543,7 @@ uv run doudou serve                        # 启动 HTTP 服务
 uv run doudou chat                         # 终端交互式对话
 uv run doudou ask "问题"                    # 单轮对话
 uv run doudou ask "问题" --quiet            # 单轮，只输出答复
+uv run doudou ask "这是什么？" --image a.png # 单轮带图片（可重复 -i，最多 4 张）
 uv run doudou tools list [--args]          # 列出工具
 uv run doudou tools show now               # 查看单个工具
 uv run doudou skills list                  # 列出已发现 Skill

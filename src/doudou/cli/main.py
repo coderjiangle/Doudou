@@ -21,7 +21,9 @@ from doudou.agent.models import ModelBuildError, credential_hint, has_credential
 from doudou.agent.react import ApprovalHook, RunResult
 from doudou.channels.cli_channel import (
     CliChannel,
+    CliImageError,
     description_summary,
+    load_image_files,
     make_approval_hook,
     make_auto_approve_hook,
     render_threads_table,
@@ -640,7 +642,14 @@ def voice_devices() -> None:
 
 @app.command()
 def ask(
-    question: Annotated[str, typer.Argument(help="要提问的内容。")],
+    question: Annotated[
+        str | None,
+        typer.Argument(help="要提问的内容；只发送图片时可省略。"),
+    ] = None,
+    image: Annotated[
+        list[Path] | None,
+        typer.Option("--image", "-i", help="随消息发送的本地图片，可重复，最多 4 张。"),
+    ] = None,
     model: ModelOption = None,
     conversation: Annotated[str, typer.Option("--conversation", "-c", help="会话标识。")] = "local",
     no_stream: Annotated[bool, typer.Option("--no-stream", help="关闭流式输出。")] = False,
@@ -655,10 +664,19 @@ def ask(
     config_dir: ConfigDir = None,
     log_level: LogLevel = None,
 ) -> None:
-    """单轮对话：提问 → 执行 ReAct 循环 → 输出答复 → 退出。"""
+    """单轮对话：文字或图片 → 执行 ReAct 循环 → 输出答复 → 退出。"""
     settings = _load(config_dir, log_level=log_level, default_log_level="WARNING")
 
     async def _run() -> RunResult:
+        if not (question or "").strip() and not image:
+            err_console.print("[red]请输入文字或使用 --image 指定图片。[/red]")
+            raise typer.Exit(EXIT_USAGE)
+        try:
+            images = await load_image_files(image or [])
+        except CliImageError as exc:
+            err_console.print(f"[bold red]图片不可用：[/bold red]{escape(str(exc))}")
+            raise typer.Exit(EXIT_USAGE) from exc
+
         prepared = await _prepare_channel(
             settings,
             model,
@@ -668,7 +686,11 @@ def ask(
             render_markdown=not raw,
         )
         try:
-            return await prepared.channel.ask(question, conversation_id=conversation)
+            return await prepared.channel.ask(
+                question or "",
+                conversation_id=conversation,
+                images=images,
+            )
         finally:
             await prepared.aclose()
 

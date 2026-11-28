@@ -52,6 +52,8 @@ dependencies = [
     "structlog>=26.1,<27",
     "typer>=0.27,<1",
     "rich>=13.9",
+    # REPL 行编辑与命令补全菜单；非 TTY 环境会回退到 rich.console.input。
+    "prompt_toolkit>=3.0,<4",
     "apscheduler>=3.11,<4",
     # Windows 上没有系统 tzdata，zoneinfo 依赖该包解析 IANA 时区名
     "tzdata>=2025.1; sys_platform == 'win32'",

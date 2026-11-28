@@ -4,21 +4,30 @@ from __future__ import annotations
 
 import io
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.tools import tool
 from rich.console import Console
 from rich.markdown import Markdown
 
 from doudou.agent.events import RunEvent
 from doudou.agent.factory import build_agent
+from doudou.agent.messages import MAX_IMAGES, ImageInput
 from doudou.agent.testing import ScriptedChatModel
-from doudou.channels.cli_channel import CliChannel, _split_completed_blocks
+from doudou.channels.cli_channel import (
+    CliChannel,
+    CliImageError,
+    _split_completed_blocks,
+    load_image_file,
+    print_thread_preview,
+)
 from doudou.config.loader import Settings
 from doudou.gateway.runner import AgentRunner
 from doudou.tools.decorators import annotate
+from tests.unit.test_image_input import PNG_BYTES, PNG_URL
 
 
 def _make_tty_console() -> tuple[Console, io.StringIO]:
@@ -31,6 +40,12 @@ def _make_plain_console() -> tuple[Console, io.StringIO]:
     buf = io.StringIO()
     console = Console(file=buf, force_terminal=False, width=80, color_system=None)
     return console, buf
+
+
+def _make_idle_channel(settings: Settings, console: Console) -> CliChannel:
+    """构造一个不会真正跑模型的通道，用于命令解析测试。"""
+    bundle = build_agent(settings, model=ScriptedChatModel(), extra_tools=())
+    return CliChannel(AgentRunner(bundle), stream=False, console=console)
 
 
 # --------------------------------------------------------------------------- 块切分
@@ -297,6 +312,82 @@ async def test_cli_channel_threads_command_lists_and_switches_thread(
     assert "回到第一条会话" not in hist2
 
 
+async def test_cli_channel_help_lists_commands(settings: Settings) -> None:
+    console, buf = _make_plain_console()
+    channel = _make_idle_channel(settings, console)
+
+    assert await channel._handle_command("/help", conversation_id="local") is True
+
+    output = buf.getvalue()
+    assert "可用命令" in output
+    for name in ("/new", "/threads", "/image", "/tools", "/help", "/exit", "/quit"):
+        assert name in output
+    assert "直接输入内容即向助手提问" in output
+
+
+@pytest.mark.parametrize("command", ["/", "/i", "/im"])
+async def test_cli_channel_incomplete_command_is_unknown(settings: Settings, command: str) -> None:
+    """补全菜单已经取代了旧的前缀列表：未完整命令不再打印候选表。"""
+    console, buf = _make_plain_console()
+    channel = _make_idle_channel(settings, console)
+
+    assert await channel._handle_command(command, conversation_id="local") is True
+
+    output = buf.getvalue()
+    assert "未知命令" in output
+    assert "开头的命令" not in output
+    assert "直接输入内容即向助手提问" not in output
+
+
+async def test_cli_channel_read_line_prefers_prompt_toolkit(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    console, _buf = _make_plain_console()
+    channel = _make_idle_channel(settings, console)
+    monkeypatch.setattr(
+        "doudou.channels.cli_channel.sys",
+        SimpleNamespace(
+            stdin=SimpleNamespace(isatty=lambda: True),
+            stdout=SimpleNamespace(isatty=lambda: True),
+        ),
+    )
+
+    class FakeSession:
+        def prompt(self) -> str:
+            return "来自补全输入"
+
+    monkeypatch.setattr(channel, "_get_prompt_session", lambda: FakeSession())
+
+    assert await channel._read_line() == "来自补全输入"
+
+
+async def test_cli_channel_read_line_falls_back_when_prompt_toolkit_fails(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    console, _buf = _make_plain_console()
+    channel = _make_idle_channel(settings, console)
+    monkeypatch.setattr(
+        "doudou.channels.cli_channel.sys",
+        SimpleNamespace(
+            stdin=SimpleNamespace(isatty=lambda: True),
+            stdout=SimpleNamespace(isatty=lambda: True),
+        ),
+    )
+    monkeypatch.setattr(console, "input", lambda _prompt="": "回退输入")
+
+    def broken() -> object:
+        raise RuntimeError("no console")
+
+    monkeypatch.setattr(channel, "_get_prompt_session", broken)
+
+    assert await channel._read_line() == "回退输入"
+    assert channel._prompt_toolkit_disabled is True
+
+
 async def test_cli_channel_stops_thinking_status_before_approval_and_on_end(
     settings: Settings,
 ) -> None:
@@ -350,3 +441,113 @@ async def test_cli_channel_stops_thinking_status_before_approval_and_on_end(
     assert status_at_approval == [True]
     assert channel._state.status is None
     assert channel._state.live is None
+
+
+# --------------------------------------------------------------------------- 图片输入
+
+
+async def test_cli_channel_ask_forwards_images(settings: Settings) -> None:
+    seen: list[list[BaseMessage]] = []
+
+    def answer(messages: list[BaseMessage]) -> AIMessage:
+        seen.append(list(messages))
+        return AIMessage(content="已收到图片")
+
+    bundle = build_agent(settings, model=ScriptedChatModel(steps=[answer]), extra_tools=())
+    channel = CliChannel(AgentRunner(bundle), stream=False, console=_make_plain_console()[0])
+    image = ImageInput.from_bytes(PNG_BYTES)
+
+    result = await channel.ask("请看这张图", images=[image])
+
+    assert result.ok
+    assert seen[0][-1].content == [
+        {"type": "text", "text": "请看这张图"},
+        {"type": "image_url", "image_url": {"url": PNG_URL}},
+    ]
+
+
+async def test_cli_channel_repl_attaches_images_to_next_message(
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image_path = tmp_path / "shot.png"
+    image_path.write_bytes(PNG_BYTES)
+    seen: list[list[BaseMessage]] = []
+
+    def answer(messages: list[BaseMessage]) -> AIMessage:
+        seen.append(list(messages))
+        return AIMessage(content="收到")
+
+    bundle = build_agent(settings, model=ScriptedChatModel(steps=[answer, answer]), extra_tools=())
+    console, _buf = _make_plain_console()
+    channel = CliChannel(AgentRunner(bundle), stream=False, console=console)
+
+    inputs = iter(
+        [
+            f'/image "{image_path}"',
+            "请描述这张图",
+            f"/image {image_path}",
+            "",
+            "/exit",
+        ]
+    )
+    monkeypatch.setattr(console, "input", lambda _prompt="": next(inputs))
+
+    await channel.repl()
+
+    assert len(seen) == 2
+    assert seen[0][-1].content == [
+        {"type": "text", "text": "请描述这张图"},
+        {"type": "image_url", "image_url": {"url": PNG_URL}},
+    ]
+    # 第二条是纯图片消息：直接回车也应发送。
+    assert seen[1][-1].content == [{"type": "image_url", "image_url": {"url": PNG_URL}}]
+    assert channel._pending_images == []
+
+
+async def test_cli_channel_image_command_rejects_more_than_max(
+    settings: Settings, tmp_path: Path
+) -> None:
+    image_path = tmp_path / "shot.png"
+    image_path.write_bytes(PNG_BYTES)
+    console, buf = _make_plain_console()
+    channel = CliChannel(
+        AgentRunner(build_agent(settings, model=ScriptedChatModel(), extra_tools=())),
+        stream=False,
+        console=console,
+    )
+
+    for _ in range(MAX_IMAGES):
+        assert await channel._handle_command(f"/image {image_path}", conversation_id="local")
+    assert len(channel._pending_images) == MAX_IMAGES
+
+    assert await channel._handle_command(f"/image {image_path}", conversation_id="local")
+    assert len(channel._pending_images) == MAX_IMAGES
+    assert "最多支持 4 张" in buf.getvalue()
+
+
+async def test_load_image_file_rejects_missing_and_non_image(tmp_path: Path) -> None:
+    from doudou.channels.cli_channel import load_image_files
+
+    with pytest.raises(CliImageError, match="无法读取"):
+        await load_image_file(tmp_path / "missing.png")
+
+    text_file = tmp_path / "not-image.txt"
+    text_file.write_text("不是图片", encoding="utf-8")
+    with pytest.raises(CliImageError, match="格式"):
+        await load_image_file(text_file)
+
+    with pytest.raises(CliImageError, match="最多支持"):
+        await load_image_files([text_file] * (MAX_IMAGES + 1))
+
+
+def test_print_thread_preview_marks_image_only_turn() -> None:
+    console, buf = _make_plain_console()
+
+    print_thread_preview(
+        console,
+        [HumanMessage(content=[{"type": "image_url", "image_url": {"url": PNG_URL}}])],
+    )
+
+    assert "[图片×1]" in buf.getvalue()

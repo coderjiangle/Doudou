@@ -8,11 +8,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from langchain_core.messages import AIMessage, BaseMessage
 from typer.testing import CliRunner
 
+from doudou.agent.testing import ScriptedChatModel
 from doudou.channels.cli_channel import CliChannel
 from doudou.cli.main import app
 from doudou.tools.builtin import browser
+from tests.unit.test_image_input import PNG_BYTES, PNG_URL
 
 runner = CliRunner()
 
@@ -359,6 +362,108 @@ def test_ask_stream_and_non_stream_agree(config_dir: Path) -> None:
         assert "工具返回结果" in output
         assert "CST" in output
     assert len(streamed.splitlines()) == len(plain.splitlines())
+
+
+def test_ask_with_image_reaches_model(
+    config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image_path = tmp_path / "shot.png"
+    image_path.write_bytes(PNG_BYTES)
+    seen: list[list[BaseMessage]] = []
+
+    def answer(messages: list[BaseMessage]) -> AIMessage:
+        seen.append(list(messages))
+        return AIMessage(content="图片已收到")
+
+    monkeypatch.setattr(
+        "doudou.agent.factory.build_model",
+        lambda *_args, **_kwargs: ScriptedChatModel(steps=[answer]),
+    )
+
+    result = invoke(
+        "ask",
+        "这是什么？",
+        "--image",
+        str(image_path),
+        "--model",
+        "scripted:demo",
+        "--config-dir",
+        str(config_dir),
+        "--quiet",
+    )
+
+    assert result.exit_code == 0, result.output  # type: ignore[attr-defined]
+    assert "图片已收到" in result.stdout  # type: ignore[attr-defined]
+    assert seen[0][-1].content == [
+        {"type": "text", "text": "这是什么？"},
+        {"type": "image_url", "image_url": {"url": PNG_URL}},
+    ]
+
+
+def test_ask_with_image_only(
+    config_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image_path = tmp_path / "shot.png"
+    image_path.write_bytes(PNG_BYTES)
+    seen: list[list[BaseMessage]] = []
+
+    def answer(messages: list[BaseMessage]) -> AIMessage:
+        seen.append(list(messages))
+        return AIMessage(content="图片已收到")
+
+    monkeypatch.setattr(
+        "doudou.agent.factory.build_model",
+        lambda *_args, **_kwargs: ScriptedChatModel(steps=[answer]),
+    )
+
+    result = invoke(
+        "ask",
+        "--image",
+        str(image_path),
+        "--model",
+        "scripted:demo",
+        "--config-dir",
+        str(config_dir),
+        "--quiet",
+    )
+
+    assert result.exit_code == 0, result.output  # type: ignore[attr-defined]
+    assert seen[0][-1].content == [{"type": "image_url", "image_url": {"url": PNG_URL}}]
+
+
+def test_ask_rejects_missing_image(config_dir: Path, tmp_path: Path) -> None:
+    result = invoke(
+        "ask",
+        "看图",
+        "--image",
+        str(tmp_path / "missing.png"),
+        "--model",
+        "scripted:demo",
+        "--config-dir",
+        str(config_dir),
+        "--quiet",
+    )
+
+    assert result.exit_code == 2  # type: ignore[attr-defined]
+    assert "图片不可用" in result.output  # type: ignore[attr-defined]
+
+
+def test_ask_requires_text_or_image(config_dir: Path) -> None:
+    result = invoke(
+        "ask",
+        "--model",
+        "scripted:demo",
+        "--config-dir",
+        str(config_dir),
+        "--quiet",
+    )
+
+    assert result.exit_code == 2  # type: ignore[attr-defined]
+    assert "请输入文字或使用 --image" in result.output  # type: ignore[attr-defined]
 
 
 def test_ask_reports_unusable_model(config_dir: Path) -> None:

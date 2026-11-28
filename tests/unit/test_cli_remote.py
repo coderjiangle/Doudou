@@ -12,11 +12,13 @@ from typing import Any
 import httpx
 import pytest
 
+from doudou.agent.messages import ImageInput
 from doudou.agent.react import ToolApprovalRequest
 from doudou.api.app import create_app
 from doudou.cli.remote import EphemeralServeProcess, RemoteAgentRunner, RemoteServerError
 from doudou.config.loader import Settings
 from doudou.gateway.schema import RunRequest
+from tests.unit.test_image_input import PNG_BYTES, PNG_URL
 
 
 @asynccontextmanager
@@ -234,6 +236,48 @@ async def test_ephemeral_serve_raises_when_explicit_server_unreachable(
 
     with pytest.raises(RemoteServerError, match="无法连接到指定的服务端"):
         await EphemeralServeProcess.attach_or_spawn(settings, server_url="http://127.0.0.1:9999")
+
+
+async def test_remote_runner_sends_images_to_server(
+    settings_factory: Callable[..., Settings], tmp_path: Path
+) -> None:
+    settings = _make_settings(settings_factory, tmp_path, "scripted:demo")
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/health"):
+            return httpx.Response(200, json={"model": "demo", "tools": []})
+        captured.append(json.loads(request.content))
+        body = (
+            'event: start\ndata: {"thread_id": "t-image"}\n\n'
+            'event: done\ndata: {"thread_id": "t-image", "text": "ok", "steps": 1}\n\n'
+        )
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as client:
+        runner = RemoteAgentRunner(settings, base_url="http://mock/api/v1", client=client)
+        await runner.connect()
+        image = ImageInput.from_bytes(PNG_BYTES)
+        events = [
+            event
+            async for event in runner.astream(
+                RunRequest(text="看图", conversation_id="c", images=(image,))
+            )
+        ]
+
+    assert captured[0]["images"] == [{"data_url": PNG_URL}]
+    assert events[-1].type == "run_end"
+
+
+def test_build_message_restores_image_blocks() -> None:
+    from doudou.cli.remote import _build_message
+
+    message = _build_message({"role": "human", "content": "看图", "images": [PNG_URL]})
+
+    assert message.content == [
+        {"type": "text", "text": "看图"},
+        {"type": "image_url", "image_url": {"url": PNG_URL}},
+    ]
 
 
 async def test_remote_runner_raises_on_http_error(

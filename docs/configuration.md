@@ -278,7 +278,18 @@ uv run doudou config show      # 打印合并后的生效配置（脱敏）
 
 Web 支持选图、粘贴截图、移除待发送图片和原图预览；只发图片也可。
 飞书支持图片消息及富文本中的图片，需额外开通 `im:resource` 权限，见
-[飞书图片输入](channels.md#210-图片输入)。CLI 仍只支持文字。
+[飞书图片输入](channels.md#210-图片输入)。
+
+CLI 支持本地图片文件：单轮用 `--image`（可重复），交互式用 `/image <路径>` 附加到下一轮消息，
+直接回车可只发送图片（终端不能直接粘贴截图，请先保存为文件）：
+
+```bash
+uv run doudou ask "这张图里是什么？" --image screenshot.png
+uv run doudou ask --image screenshot.png
+uv run doudou chat
+# 你 › /image screenshot.png
+# 你 › 这张图里是什么？
+```
 
 `model.primary` 与用于回退的模型需要具备视觉能力；配置方式与文字模型相同。
 仅接通通道不会让纯文字模型具备看图能力。离线脚本模型可验证传输与存储链路，但不会识别图片。

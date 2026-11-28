@@ -31,7 +31,7 @@ class InboundMessage:
     thread_key: str | None = None
     #: 原始事件，排查问题时使用。
     raw: dict[str, Any] = field(default_factory=dict)
-    #: 已校验的内嵌图片；CLI 不提供图片输入。
+    #: 已校验的内嵌图片；CLI 从本地图片文件读取后填入。
     images: tuple[ImageInput, ...] = ()
 
     @property

@@ -337,20 +337,29 @@ class ContextManager:
         covered = 0
         summary = cached_summary
         if split > cached_count:
-            # 增量：把「上一版摘要 + 新纳入的旧消息」一起再压一次。
-            batch: list[BaseMessage] = []
-            if cached_summary:
-                batch.append(SystemMessage(content=f"{SUMMARY_PREFIX}\n{cached_summary}"))
-            batch.extend(messages[cached_count:split])
-            if count_messages_tokens(batch) >= MIN_SUMMARIZE_TOKENS:
+            # 增量压缩只判断「新纳入的旧消息」是否值得再压一次。
+            # 不能把上一版摘要也算进去：它本身就可能超过阈值，否则每轮都会
+            # 为了几条新消息重新调用模型，把压缩成本摊到每次对话上。
+            new_messages = messages[cached_count:split]
+            if count_messages_tokens(new_messages) >= MIN_SUMMARIZE_TOKENS:
+                batch: list[BaseMessage] = []
+                if cached_summary:
+                    batch.append(SystemMessage(content=f"{SUMMARY_PREFIX}\n{cached_summary}"))
+                batch.extend(new_messages)
                 assert self.summarizer is not None  # enabled 已保证
                 summary = await self.summarizer(batch)
                 covered = split
             else:
-                # 内容太少不值得压缩，也不清缓存（下一轮可能就够了）。
+                # 新内容太少不值得压缩，继续复用旧摘要；下一轮累积够了再压。
                 covered = cached_count
                 if not summary:
                     return messages
+                logger.debug(
+                    "context.summary_reused",
+                    thread_id=thread_id,
+                    covered_messages=cached_count,
+                    pending_messages=len(new_messages),
+                )
         else:
             covered = cached_count
 

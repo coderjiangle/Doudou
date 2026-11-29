@@ -832,7 +832,8 @@ async def test_trace_observer_ignores_events_without_start() -> None:
     assert await store.list_recent(limit=10) == []
 
 
-async def test_trace_observer_caps_buffer() -> None:
+async def test_trace_observer_keeps_timing_after_long_text_stream() -> None:
+    """长回答的几百个 text_delta 不应把末尾的 step_end 挤掉。"""
     from doudou.observability.traces import MAX_BUFFERED_EVENTS
 
     store = MemoryTraceStore()
@@ -842,13 +843,51 @@ async def test_trace_observer_caps_buffer() -> None:
     await observer.on_run_start(context)
     for _ in range(MAX_BUFFERED_EVENTS + 10):
         await observer.on_event(context, RunEvent.text_delta("x", step=1))
+    await observer.on_event(
+        context, RunEvent.tool_call(step=1, name="web_search", call_id="c1", args={})
+    )
+    await observer.on_event(
+        context,
+        RunEvent.tool_result(
+            step=1, name="web_search", call_id="c1", result="ok", ok=True, elapsed=0.42
+        ),
+    )
+    await observer.on_event(
+        context, RunEvent.step_end(1, llm_elapsed=1.25, ttft=0.5, tool_elapsed=0.42)
+    )
     await observer.on_run_end(context, RunSummary(ok=True))
 
     assert observer._events == {}
+    assert observer._texts == {}
     record = await store.get("run-2")
     assert record is not None
-    # 超过上限后事件被丢弃，但**运行本身照样落一条**（截断只影响明细）
-    assert record.steps_detail[0]["text"].startswith("x")
+    step = record.steps_detail[0]
+    assert step["text"].startswith("x")
+    assert step["llm_elapsed"] == 1.25
+    assert step["ttft"] == 0.5
+    assert step["tool_elapsed"] == 0.42
+    assert step["tools"][0]["elapsed"] == 0.42
+
+
+async def test_trace_observer_caps_control_events() -> None:
+    """非文本事件仍有上限；超过上限时运行本身照样落一条。"""
+    from doudou.observability.traces import MAX_BUFFERED_EVENTS
+
+    store = MemoryTraceStore()
+    observer = TraceObserver(store, id_factory=lambda: "run-cap")
+    context = ctx()
+
+    await observer.on_run_start(context)
+    for index in range(MAX_BUFFERED_EVENTS + 10):
+        await observer.on_event(
+            context,
+            RunEvent.tool_call(step=1, name="demo", call_id=f"c{index}", args={}),
+        )
+    await observer.on_run_end(context, RunSummary(ok=True))
+
+    record = await store.get("run-cap")
+    assert record is not None
+    assert len(record.steps_detail[0]["tools"]) == MAX_BUFFERED_EVENTS
 
 
 async def test_trace_observer_clips_long_payloads() -> None:

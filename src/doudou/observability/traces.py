@@ -33,7 +33,10 @@ from doudou.security.secrets import redact
 
 logger = get_logger(__name__)
 
-#: 一次运行最多保留多少条事件用于轨迹（防止超长运行把内存吃掉）。
+#: 一次运行最多保留多少条**非文本增量**事件用于轨迹（防止超长运行把内存吃掉）。
+#: 文本增量在 :meth:`TraceObserver.on_event` 里按 step 聚合，不占这个额度 ——
+#: 否则长回答的几百个 chunk 会把末尾的 ``step_end`` / ``tool_result`` 挤掉，
+#: 导致 TTFT 与工具耗时丢失。
 MAX_BUFFERED_EVENTS = 500
 #: 工具参数/结果与步骤文本、输入输出的默认截断长度。
 MAX_PAYLOAD_CHARS = 1000
@@ -281,6 +284,8 @@ class TraceObserver(BaseObserver):
         self._new_id = id_factory or (lambda: uuid4().hex[:16])
         self._runs: dict[str, TraceRecord] = {}
         self._events: dict[str, list[RunEvent]] = {}
+        #: 按 step 聚合文本增量，避免几百个 chunk 把控制事件挤出缓冲区。
+        self._texts: dict[str, dict[int, str]] = {}
 
     async def on_run_start(self, context: RunContext) -> None:
         self._runs[context.thread_id] = TraceRecord(
@@ -293,8 +298,15 @@ class TraceObserver(BaseObserver):
             input_preview=_clip_text(context.text, self.max_text_chars),
         )
         self._events[context.thread_id] = []
+        self._texts[context.thread_id] = {}
 
     async def on_event(self, context: RunContext, event: RunEvent) -> None:
+        if event.type == "text_delta":
+            if event.step >= 1 and event.text:
+                texts = self._texts.setdefault(context.thread_id, {})
+                texts[event.step] = texts.get(event.step, "") + event.text
+            return
+
         buffer = self._events.get(context.thread_id)
         if buffer is None:
             buffer = self._events[context.thread_id] = []
@@ -309,12 +321,15 @@ class TraceObserver(BaseObserver):
     async def on_run_end(self, context: RunContext, summary: RunSummary) -> None:
         record = self._runs.pop(context.thread_id, None)
         events = self._events.pop(context.thread_id, [])
+        texts = self._texts.pop(context.thread_id, {})
         if record is None:
             # 没有 run_start（事件流被截断）：不造一条无头记录，只记一条日志。
             logger.debug("trace.missing_run_start", thread_id=context.thread_id)
             return
 
-        steps = _group_steps(events, max_chars=self.max_text_chars)
+        # 文本增量已按 step 聚合，这里补回合成事件；其余事件保持原顺序。
+        text_events = [RunEvent.text_delta(text, step=step) for step, text in sorted(texts.items())]
+        steps = _group_steps([*text_events, *events], max_chars=self.max_text_chars)
         step_llm, step_ttft, step_tool, step_approval = summarize_steps_timing(steps)
         record.ok = summary.ok
         record.error = _clip_text(summary.error or "", self.max_text_chars) or None
@@ -351,6 +366,7 @@ class TraceObserver(BaseObserver):
     async def aclose(self) -> None:
         self._runs.clear()
         self._events.clear()
+        self._texts.clear()
 
 
 def _final_text(events: Sequence[RunEvent], steps: Sequence[dict[str, Any]]) -> str:
@@ -453,7 +469,7 @@ def _group_steps(events: Sequence[RunEvent], *, max_chars: int) -> list[dict[str
 
     for index in order:
         steps[index]["text"] = _clip_text(steps[index]["text"], max_chars)
-    return [steps[index] for index in order]
+    return [steps[index] for index in sorted(order)]
 
 
 def _clip_text(value: str, limit: int) -> str:

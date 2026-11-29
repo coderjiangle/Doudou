@@ -247,6 +247,26 @@ async def test_summary_is_reused_incrementally(context_settings) -> None:  # typ
     assert manager.summary_for("t1") == "第一版摘要"
 
 
+async def test_summary_reuse_does_not_recount_cached_summary(context_settings) -> None:  # type: ignore[no-untyped-def]
+    """上一版摘要本身很大时，不能仅因它超过阈值就每轮重新压缩。"""
+    long_summary = "摘要" * 1000
+    summarizer = FakeSummarizer(long_summary)
+    manager = ContextManager(
+        context_settings(max_input_tokens=10000),
+        summarizer=summarizer,
+    )
+
+    await manager.prepare("t1", make_history(150))
+    first_calls = len(summarizer.calls)
+    assert first_calls == 1
+
+    # 只新增了两条消息，远低于 MIN_SUMMARIZE_TOKENS；应继续复用旧摘要。
+    await manager.prepare("t1", make_history(151))
+
+    assert len(summarizer.calls) == first_calls
+    assert manager.summary_for("t1") == long_summary
+
+
 async def test_summary_extends_when_history_grows(context_settings) -> None:  # type: ignore[no-untyped-def]
     summarizer = FakeSummarizer()
     manager = ContextManager(context_settings(keep_recent=4), summarizer=summarizer)

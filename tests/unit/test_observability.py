@@ -885,6 +885,9 @@ async def test_trace_observer_caps_control_events() -> None:
         )
     await observer.on_run_end(context, RunSummary(ok=True))
 
+    assert observer._events == {}
+    assert observer._texts == {}
+    assert observer._truncated == set()
     record = await store.get("run-cap")
     assert record is not None
     assert len(record.steps_detail[0]["tools"]) == MAX_BUFFERED_EVENTS

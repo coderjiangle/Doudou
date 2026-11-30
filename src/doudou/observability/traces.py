@@ -286,6 +286,8 @@ class TraceObserver(BaseObserver):
         self._events: dict[str, list[RunEvent]] = {}
         #: 按 step 聚合文本增量，避免几百个 chunk 把控制事件挤出缓冲区。
         self._texts: dict[str, dict[int, str]] = {}
+        #: 已记过截断告警的 thread_id，避免超出上限后每条事件重复刷日志。
+        self._truncated: set[str] = set()
 
     async def on_run_start(self, context: RunContext) -> None:
         self._runs[context.thread_id] = TraceRecord(
@@ -299,6 +301,7 @@ class TraceObserver(BaseObserver):
         )
         self._events[context.thread_id] = []
         self._texts[context.thread_id] = {}
+        self._truncated.discard(context.thread_id)
 
     async def on_event(self, context: RunContext, event: RunEvent) -> None:
         if event.type == "text_delta":
@@ -312,16 +315,17 @@ class TraceObserver(BaseObserver):
             buffer = self._events[context.thread_id] = []
         if len(buffer) < MAX_BUFFERED_EVENTS:
             buffer.append(event)
-        elif len(buffer) == MAX_BUFFERED_EVENTS:
+        elif context.thread_id not in self._truncated:
+            self._truncated.add(context.thread_id)
             logger.warning(
                 "trace.events_truncated", thread_id=context.thread_id, limit=MAX_BUFFERED_EVENTS
             )
-            buffer.append(RunEvent(type="error", text="事件过多，轨迹记录已截断"))
 
     async def on_run_end(self, context: RunContext, summary: RunSummary) -> None:
         record = self._runs.pop(context.thread_id, None)
         events = self._events.pop(context.thread_id, [])
         texts = self._texts.pop(context.thread_id, {})
+        self._truncated.discard(context.thread_id)
         if record is None:
             # 没有 run_start（事件流被截断）：不造一条无头记录，只记一条日志。
             logger.debug("trace.missing_run_start", thread_id=context.thread_id)
@@ -367,6 +371,7 @@ class TraceObserver(BaseObserver):
         self._runs.clear()
         self._events.clear()
         self._texts.clear()
+        self._truncated.clear()
 
 
 def _final_text(events: Sequence[RunEvent], steps: Sequence[dict[str, Any]]) -> str:
@@ -388,7 +393,6 @@ def _group_steps(events: Sequence[RunEvent], *, max_chars: int) -> list[dict[str
     工具参数**先打码再截断**（与审计一致）：轨迹表不是密钥仓库。
     """
     steps: dict[int, dict[str, Any]] = {}
-    order: list[int] = []
     pending: dict[str, dict[str, Any]] = {}
 
     def bucket(index: int) -> dict[str, Any]:
@@ -404,7 +408,6 @@ def _group_steps(events: Sequence[RunEvent], *, max_chars: int) -> list[dict[str
                 "tools": [],
             }
             steps[index] = item
-            order.append(index)
         return item
 
     for event in events:
@@ -467,9 +470,9 @@ def _group_steps(events: Sequence[RunEvent], *, max_chars: int) -> list[dict[str
         elif event.type == "error":
             step["text"] = step["text"] or event.text
 
-    for index in order:
-        steps[index]["text"] = _clip_text(steps[index]["text"], max_chars)
-    return [steps[index] for index in sorted(order)]
+    for step_detail in steps.values():
+        step_detail["text"] = _clip_text(step_detail["text"], max_chars)
+    return [steps[index] for index in sorted(steps)]
 
 
 def _clip_text(value: str, limit: int) -> str:

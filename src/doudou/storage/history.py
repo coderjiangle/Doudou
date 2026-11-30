@@ -18,6 +18,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
+from doudou.agent.messages import message_preview
 from doudou.gateway.history import DEFAULT_MAX_MESSAGES, HistoryStore, ThreadInfo
 from doudou.gateway.session import SessionStore
 from doudou.observability.logging import get_logger
@@ -134,6 +135,7 @@ class SqlHistoryStore(HistoryStore):
             if thread is None:
                 return None
             count = await ThreadRepository(session).message_count(thread_id)
+            previews = await MessageRepository(session).first_human_contents([thread_id])
             return ThreadInfo(
                 thread_id=thread.thread_id,
                 channel=thread.channel,
@@ -141,11 +143,14 @@ class SqlHistoryStore(HistoryStore):
                 created_at=as_utc(thread.created_at),
                 updated_at=as_utc(thread.updated_at),
                 message_count=count,
+                preview=_preview_from_encoded(previews.get(thread_id, "")),
             )
 
     async def list_threads(self, *, limit: int = 50) -> list[ThreadInfo]:
         async with self.database.session() as session:
             rows = await ThreadRepository(session).list_recent(limit=limit)
+            thread_ids = [thread.thread_id for thread, _ in rows]
+            previews = await MessageRepository(session).first_human_contents(thread_ids)
         return [
             ThreadInfo(
                 thread_id=thread.thread_id,
@@ -154,6 +159,7 @@ class SqlHistoryStore(HistoryStore):
                 created_at=as_utc(thread.created_at),
                 updated_at=as_utc(thread.updated_at),
                 message_count=count,
+                preview=_preview_from_encoded(previews.get(thread.thread_id, "")),
             )
             for thread, count in rows
         ]
@@ -228,6 +234,12 @@ def _decode_content(content: str) -> str | list[Any]:
     if isinstance(decoded, (str, list)):
         return decoded
     return "（消息内容损坏）"
+
+
+def _preview_from_encoded(encoded: str) -> str:
+    if not encoded:
+        return ""
+    return message_preview(_decode_content(encoded), max_chars=48)
 
 
 __all__ = ["SqlHistoryStore", "utcnow"]

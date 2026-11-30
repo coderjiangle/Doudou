@@ -1,8 +1,9 @@
-"""CLI 历史会话悬浮选择框测试。"""
+"""CLI 行内可搜索历史会话选择器测试。"""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -10,7 +11,30 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
-from doudou.channels.cli_threads import _build_dialog, select_thread_dialog
+from doudou.channels.cli_threads import _build_picker, select_thread_picker
+from doudou.gateway.history import ThreadInfo
+
+
+def _threads() -> list[ThreadInfo]:
+    now = datetime(2026, 11, 29, 14, 0, tzinfo=UTC)
+    return [
+        ThreadInfo(
+            thread_id="t-alpha",
+            channel="cli",
+            conversation_id="local",
+            updated_at=now,
+            message_count=4,
+            preview="帮我排查上下文压缩问题",
+        ),
+        ThreadInfo(
+            thread_id="t-beta",
+            channel="web",
+            conversation_id="web-1",
+            updated_at=now,
+            message_count=2,
+            preview="看下这张报错截图",
+        ),
+    ]
 
 
 class _FakeApplication:
@@ -21,44 +45,63 @@ class _FakeApplication:
         return self._result
 
 
-def test_select_thread_dialog_passes_options_and_returns_choice(
+def test_select_thread_picker_returns_none_on_empty() -> None:
+    assert select_thread_picker([]) is None
+
+
+def test_select_thread_picker_passes_threads_and_returns_choice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, Any] = {}
 
-    def fake_build(options: Sequence[tuple[str, str]], *, current: str | None) -> _FakeApplication:
-        captured["options"] = list(options)
+    def fake_build(
+        threads: Sequence[ThreadInfo],
+        *,
+        current: str | None,
+        timezone_name: str,
+    ) -> _FakeApplication:
+        captured["threads"] = list(threads)
         captured["current"] = current
-        return _FakeApplication("t1")
+        captured["timezone_name"] = timezone_name
+        return _FakeApplication("t-alpha")
 
-    monkeypatch.setattr("doudou.channels.cli_threads._build_dialog", fake_build)
+    monkeypatch.setattr("doudou.channels.cli_threads._build_picker", fake_build)
+    items = _threads()
 
-    result = select_thread_dialog([("t1", "one"), ("t2", "two")], current="t2")
+    result = select_thread_picker(items, current="t-beta", timezone_name="Asia/Shanghai")
 
-    assert result == "t1"
-    assert captured["options"] == [("t1", "one"), ("t2", "two")]
-    assert captured["current"] == "t2"
-
-
-def test_select_thread_dialog_returns_none_when_cancelled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "doudou.channels.cli_threads._build_dialog",
-        lambda _options, *, current: _FakeApplication(None),
-    )
-
-    assert select_thread_dialog([("t1", "one")], current=None) is None
+    assert result == "t-alpha"
+    assert captured["threads"] == items
+    assert captured["current"] == "t-beta"
+    assert captured["timezone_name"] == "Asia/Shanghai"
 
 
-def test_thread_dialog_confirm_and_cancel() -> None:
-    """Enter 直接确认当前项，Esc 返回取消。"""
-    with create_pipe_input() as pipe:
-        with create_app_session(input=pipe, output=DummyOutput()):
-            app = _build_dialog([("t1", "one"), ("t2", "two")], current="t2")
-            assert app.run(pre_run=lambda: pipe.send_text("\r")) == "t2"
+def test_thread_picker_confirm_move_filter_and_cancel() -> None:
+    """支持 current 定位、方向键移动、关键字过滤、Esc 与 Ctrl+C 取消。"""
+    items = _threads()
 
     with create_pipe_input() as pipe:
         with create_app_session(input=pipe, output=DummyOutput()):
-            app = _build_dialog([("t1", "one")], current=None)
+            app = _build_picker(items, current="t-beta")
+            assert app.run(pre_run=lambda: pipe.send_text("\r")) == "t-beta"
+
+    with create_pipe_input() as pipe:
+        with create_app_session(input=pipe, output=DummyOutput()):
+            app = _build_picker(items, current="t-alpha")
+            assert app.run(pre_run=lambda: pipe.send_text("\x1b[B\r")) == "t-beta"
+
+    with create_pipe_input() as pipe:
+        with create_app_session(input=pipe, output=DummyOutput()):
+            app = _build_picker(items, current="t-alpha")
+            # 输入预览关键字过滤到第二条后回车直接选中
+            assert app.run(pre_run=lambda: pipe.send_text("报错\r")) == "t-beta"
+
+    with create_pipe_input() as pipe:
+        with create_app_session(input=pipe, output=DummyOutput()):
+            app = _build_picker(items)
             assert app.run(pre_run=lambda: pipe.send_text("\x1b")) is None
+
+    with create_pipe_input() as pipe:
+        with create_app_session(input=pipe, output=DummyOutput()):
+            app = _build_picker(items)
+            assert app.run(pre_run=lambda: pipe.send_text("\x03")) is None

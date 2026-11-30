@@ -91,6 +91,7 @@ def _parse_thread_items(raw_threads: Any) -> list[ThreadInfo]:
             created_at=_parse_dt(item.get("created_at")),
             updated_at=_parse_dt(item.get("updated_at")),
             message_count=int(item.get("message_count") or 0),
+            preview=str(item.get("preview") or ""),
         )
         for item in raw_threads
         if isinstance(item, dict) and item.get("thread_id")

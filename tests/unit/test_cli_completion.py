@@ -1,4 +1,4 @@
-"""REPL 斜杠命令补全器测试。"""
+"""REPL 斜杠命令补全菜单测试。"""
 
 from __future__ import annotations
 
@@ -14,18 +14,17 @@ from prompt_toolkit.layout.containers import (
     ConditionalContainer,
     FloatContainer,
     HSplit,
-    VSplit,
     Window,
 )
+from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.layout import walk
-from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
 from prompt_toolkit.output import DummyOutput
 
 from doudou.channels.cli_completion import (
     PROMPT_STYLE,
     SlashCommandCompleter,
-    add_completion_border,
-    build_key_bindings,
+    attach_command_menu,
 )
 
 COMMANDS = (
@@ -72,15 +71,15 @@ def test_non_slash_text_has_no_completions() -> None:
     assert _complete(completer, "你好") == []
 
 
-def test_image_argument_completes_paths(tmp_path: Path) -> None:
+def test_image_argument_completes_paths_even_with_extra_spaces(tmp_path: Path) -> None:
     target = tmp_path / "shot.png"
     target.write_bytes(b"png")
     completer = SlashCommandCompleter(COMMANDS)
-    typed = f"/image {(tmp_path / 'sh').as_posix()}"
 
-    completions = _complete(completer, typed)
-
-    assert any((typed + item).endswith("shot.png") for item in completions), completions
+    for prefix in ("/image ", "/image   "):
+        typed = f"{prefix}{(tmp_path / 'sh').as_posix()}"
+        completions = _complete(completer, typed)
+        assert any((typed + item).endswith("shot.png") for item in completions), completions
 
 
 def test_other_commands_do_not_complete_paths(tmp_path: Path) -> None:
@@ -89,8 +88,8 @@ def test_other_commands_do_not_complete_paths(tmp_path: Path) -> None:
     assert _complete(completer, f"/threads {tmp_path.as_posix()}/") == []
 
 
-def test_completion_menu_gets_border_and_sits_above_prompt() -> None:
-    """补全菜单应移到输入行上方，被 Frame 包裹，且不再作为浮层。"""
+def test_custom_command_menu_replaces_native_floats_above_prompt() -> None:
+    """自定义命令菜单应取代原生 CompletionsMenu 浮层，挂在输入行上方。"""
     with create_pipe_input() as pipe:
         session: PromptSession[str] = PromptSession(
             message="> ",
@@ -100,25 +99,23 @@ def test_completion_menu_gets_border_and_sits_above_prompt() -> None:
             output=DummyOutput(),
             style=PROMPT_STYLE,
         )
-        add_completion_border(session)
+        attach_command_menu(session)
 
         containers = list(walk(session.layout.container))
-        border_windows = [
-            item
-            for item in containers
-            if isinstance(item, Window) and "frame.border" in str(item.style)
-        ]
         main_body = next(
             item.content
             for item in containers
             if isinstance(item, FloatContainer) and isinstance(item.content, HSplit)
         )
 
-    assert border_windows
+    assert session.reserve_space_for_menu == 0
     assert isinstance(main_body.children[0], ConditionalContainer)
-    assert isinstance(main_body.children[0].content, VSplit)
+    menu_box = main_body.children[0].content
+    assert isinstance(menu_box, HSplit)
+    assert isinstance(menu_box.children[1], Window)
+    assert isinstance(menu_box.children[1].content, FormattedTextControl)
     assert not any(
-        isinstance(floating.content, CompletionsMenu)
+        isinstance(floating.content, (CompletionsMenu, MultiColumnCompletionsMenu))
         for item in containers
         if isinstance(item, FloatContainer)
         for floating in item.floats
@@ -134,38 +131,32 @@ async def _wait_for(predicate: Callable[[], bool], *, max_wait: float = 2.0) -> 
     raise AssertionError("completion menu did not settle")
 
 
-async def test_enter_accepts_selected_completion() -> None:
-    """方向键选中候选后，Enter 应该执行选中的命令而不是原始前缀。"""
+async def _run_session(typed: str, tail_keys: str, *, wait_menu: bool = True) -> str:
     with create_pipe_input() as pipe:
         session: PromptSession[str] = PromptSession(
             message="> ",
             completer=SlashCommandCompleter(COMMANDS),
             complete_while_typing=True,
-            key_bindings=build_key_bindings(),
             input=pipe,
             output=DummyOutput(),
+            style=PROMPT_STYLE,
         )
+        attach_command_menu(session)
         task = asyncio.create_task(session.prompt_async())
         try:
             await asyncio.sleep(0)
-            pipe.send_text("/t")
-            await _wait_for(
-                lambda: (
-                    session.default_buffer.complete_state is not None
-                    and len(session.default_buffer.complete_state.completions) == 2
+            pipe.send_text(typed)
+            if wait_menu:
+                await _wait_for(
+                    lambda: (
+                        session.default_buffer.complete_state is not None
+                        and bool(session.default_buffer.complete_state.completions)
+                    )
                 )
-            )
-
-            pipe.send_text("\x1b[B")
-            await _wait_for(
-                lambda: (
-                    session.default_buffer.complete_state is not None
-                    and session.default_buffer.complete_state.current_completion is not None
-                )
-            )
-            pipe.send_text("\r")
-
-            assert await asyncio.wait_for(task, 3) == "/threads"
+            else:
+                await _wait_for(lambda: session.default_buffer.text == typed)
+            pipe.send_text(tail_keys)
+            return await asyncio.wait_for(task, 3)
         finally:
             if not task.done():
                 task.cancel()
@@ -173,3 +164,26 @@ async def test_enter_accepts_selected_completion() -> None:
                     await task
                 except asyncio.CancelledError:
                     pass
+
+
+async def test_enter_accepts_first_highlighted_command() -> None:
+    """默认高亮首项：输入前缀直接回车执行首条候选，方向键可切到下一条。"""
+    assert await _run_session("/t", "\r") == "/threads"
+    assert await _run_session("/t", "\x1b[B\r") == "/tools"
+
+
+async def test_path_command_appends_space_before_submit() -> None:
+    """选中 /image 前缀按 Enter 应补全成 '/image ' 便于继续输路径；完整输入再按 Enter 可提交。"""
+    assert await _run_session("/im", "\r\r") == "/image "
+    assert await _run_session("/image", "\r", wait_menu=False) == "/image"
+
+
+async def test_tab_completes_without_submitting() -> None:
+    """按 Tab 仅补全命令行，等待用户确认或继续补充参数。"""
+    assert await _run_session("/t", "\t\r") == "/threads"
+    assert await _run_session("/im", "\tclear\r") == "/image clear"
+
+
+async def test_escape_dismisses_command_menu() -> None:
+    """按 Esc 仅收起命令菜单，保留已输入前缀继续编辑或提交。"""
+    assert await _run_session("/t", "\x1bh\r") == "/th"

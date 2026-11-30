@@ -32,6 +32,7 @@ def _summary(info: ThreadInfo) -> ThreadSummary:
         channel=info.channel,
         conversation_id=info.conversation_id,
         message_count=info.message_count,
+        preview=info.preview,
         created_at=info.created_at,
         updated_at=info.updated_at,
     )

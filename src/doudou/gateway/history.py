@@ -16,9 +16,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol, runtime_checkable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain_core.messages import BaseMessage
 
+from doudou.agent.messages import message_preview
 from doudou.gateway.session import SessionStore
 from doudou.observability.logging import get_logger
 
@@ -30,7 +32,7 @@ DEFAULT_MAX_MESSAGES = 60
 
 @dataclass(frozen=True, slots=True)
 class ThreadInfo:
-    """线程的元信息（不含消息本体）。"""
+    """线程的元信息（含首条用户消息摘要，不含完整消息列表）。"""
 
     thread_id: str
     channel: str | None = None
@@ -38,6 +40,29 @@ class ThreadInfo:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     message_count: int = 0
+    preview: str = ""
+
+
+def thread_preview(messages: Sequence[BaseMessage]) -> str:
+    """提取会话中首条有内容的用户消息摘要，用于会话列表展示与检索。"""
+    for message in messages:
+        if message.type != "human":
+            continue
+        text = message_preview(message.content, max_chars=48)
+        if text:
+            return text
+    return ""
+
+
+def format_thread_time(dt: datetime | None, timezone_name: str = "UTC") -> str:
+    """按配置时区格式化会话更新时间。"""
+    if dt is None:
+        return "—"
+    try:
+        tz = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        tz = ZoneInfo("UTC")
+    return f"{dt.astimezone(tz):%Y-%m-%d %H:%M}"
 
 
 @runtime_checkable
@@ -184,6 +209,7 @@ class InMemoryHistoryStore:
             created_at=record.created_at,
             updated_at=record.updated_at,
             message_count=len(record.messages),
+            preview=thread_preview(record.messages),
         )
 
     async def list_threads(self, *, limit: int = 50) -> list[ThreadInfo]:
@@ -195,6 +221,7 @@ class InMemoryHistoryStore:
                 created_at=record.created_at,
                 updated_at=record.updated_at,
                 message_count=len(record.messages),
+                preview=thread_preview(record.messages),
             )
             for thread_id, record in self._threads.items()
         ]
@@ -232,6 +259,8 @@ __all__ = [
     "HistoryStore",
     "InMemoryHistoryStore",
     "ThreadInfo",
+    "format_thread_time",
     "is_tool_message",
+    "thread_preview",
     "trim_history",
 ]

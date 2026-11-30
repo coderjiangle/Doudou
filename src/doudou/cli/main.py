@@ -440,27 +440,42 @@ def threads(
             console.print("[dim]暂无历史会话。[/dim]")
             return
 
-        render_threads_table(console, items, timezone_name=settings.app.runtime.timezone)
         if list_only:
+            render_threads_table(console, items, timezone_name=settings.app.runtime.timezone)
             return
 
-        try:
-            choice = (
-                await asyncio.to_thread(
-                    console.input,
-                    "[dim]输入编号或会话 ID 继续对话（直接回车退出）：[/] ",
-                )
-            ).strip()
-        except (EOFError, KeyboardInterrupt):
-            console.print()
-            return
-        if not choice:
-            return
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from doudou.channels.cli_threads import select_thread_picker
 
-        selected = resolve_thread_choice(items, choice)
-        if selected is None:
-            err_console.print(f"[red]未找到匹配的历史会话：{escape(choice)}[/red]")
-            raise typer.Exit(EXIT_USAGE)
+            selected_id = await asyncio.to_thread(
+                select_thread_picker,
+                items,
+                timezone_name=settings.app.runtime.timezone,
+            )
+            if selected_id is None:
+                return
+            selected = next((item for item in items if item.thread_id == selected_id), None)
+            if selected is None:
+                return
+        else:
+            render_threads_table(console, items, timezone_name=settings.app.runtime.timezone)
+            try:
+                choice = (
+                    await asyncio.to_thread(
+                        console.input,
+                        "[dim]输入编号或会话 ID 继续对话（直接回车退出）：[/] ",
+                    )
+                ).strip()
+            except (EOFError, KeyboardInterrupt):
+                console.print()
+                return
+            if not choice:
+                return
+
+            selected = resolve_thread_choice(items, choice)
+            if selected is None:
+                err_console.print(f"[red]未找到匹配的历史会话：{escape(choice)}[/red]")
+                raise typer.Exit(EXIT_USAGE)
 
         await _run_chat_session(
             settings,

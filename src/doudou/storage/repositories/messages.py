@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import delete, func, select
@@ -67,6 +68,30 @@ class MessageRepository:
     async def count(self, thread_id: str) -> int:
         statement = select(func.count(MessageModel.id)).where(MessageModel.thread_id == thread_id)
         return int((await self.session.execute(statement)).scalar_one())
+
+    async def first_human_contents(self, thread_ids: Sequence[str]) -> dict[str, str]:
+        """批量获取每个线程首条用户消息的原始编码内容，用于列表摘要。"""
+        if not thread_ids:
+            return {}
+        first_seq = (
+            select(
+                MessageModel.thread_id,
+                func.min(MessageModel.seq).label("min_seq"),
+            )
+            .where(
+                MessageModel.thread_id.in_(thread_ids),
+                MessageModel.role == ROLE_HUMAN,
+            )
+            .group_by(MessageModel.thread_id)
+            .subquery()
+        )
+        statement = select(MessageModel.thread_id, MessageModel.content).join(
+            first_seq,
+            (MessageModel.thread_id == first_seq.c.thread_id)
+            & (MessageModel.seq == first_seq.c.min_seq),
+        )
+        rows = await self.session.execute(statement)
+        return {thread_id: content or "" for thread_id, content in rows.all()}
 
     async def delete_all(self, thread_id: str) -> int:
         result = await self.session.execute(

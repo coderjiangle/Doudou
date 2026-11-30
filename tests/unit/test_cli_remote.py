@@ -280,6 +280,17 @@ def test_build_message_restores_image_blocks() -> None:
     ]
 
 
+def test_parse_thread_items_preserves_preview() -> None:
+    from doudou.cli.remote import _parse_thread_items
+
+    items = _parse_thread_items(
+        [{"thread_id": "t1", "channel": "cli", "message_count": 3, "preview": "你好豆豆"}]
+    )
+
+    assert len(items) == 1
+    assert items[0].preview == "你好豆豆"
+
+
 async def test_remote_runner_raises_on_http_error(
     settings_factory: Callable[..., Settings], tmp_path: Path
 ) -> None:

@@ -329,3 +329,30 @@ async def test_multimodal_history_preserves_images_and_text(database: Database) 
     await store.append("images", [message, escaped_text, AIMessage(content="看到了")])
     reloaded = await SqlHistoryStore(database).load("images")
     assert [item.content for item in reloaded] == [message.content, escaped_text.content, "看到了"]
+
+
+async def test_sql_store_thread_info_populates_first_human_preview(database: Database) -> None:
+    from doudou.agent.messages import ImageInput, human_message
+    from tests.unit.test_image_input import PNG_URL
+
+    store = SqlHistoryStore(database)
+    await store.append(
+        "t-text",
+        [
+            HumanMessage(content="首条提问\n\n[人设提醒] 保持简短"),
+            AIMessage(content="收到"),
+            HumanMessage(content="第二句"),
+        ],
+    )
+    await store.append(
+        "t-img",
+        [human_message("", [ImageInput(data_url=PNG_URL)])],
+    )
+
+    listed = {item.thread_id: item for item in await store.list_threads(limit=10)}
+    assert listed["t-text"].preview == "首条提问"
+    assert listed["t-img"].preview == "[图片×1]"
+
+    single = await store.get_thread("t-text")
+    assert single is not None
+    assert single.preview == "首条提问"

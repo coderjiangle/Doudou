@@ -25,6 +25,7 @@ from doudou.channels.cli_channel import (
     print_thread_preview,
 )
 from doudou.config.loader import Settings
+from doudou.gateway.history import ThreadInfo
 from doudou.gateway.runner import AgentRunner
 from doudou.tools.decorators import annotate
 from tests.unit.test_image_input import PNG_BYTES, PNG_URL
@@ -268,11 +269,11 @@ async def test_cli_channel_stops_live_on_run_end_before_runner_finally(
     )
 
 
-async def test_cli_channel_threads_command_uses_floating_selector(
+async def test_cli_channel_threads_command_uses_inline_picker(
     settings: Settings,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``/threads`` 应用悬浮框选择会话，不再打印表格或读取编号。"""
+    """``/threads`` 应用行内选择器切换会话，携带首条摘要，不打印表格。"""
     model = ScriptedChatModel(
         steps=[
             AIMessage(content="收到一"),
@@ -292,23 +293,29 @@ async def test_cli_channel_threads_command_uses_floating_selector(
     tid2 = channel._active_threads["local"]
     assert tid1 != tid2
 
-    seen: list[tuple[list[tuple[str, str]], str | None]] = []
+    seen: list[tuple[list[ThreadInfo], str | None, str]] = []
 
-    def fake_select(options: list[tuple[str, str]], *, current: str | None = None) -> str | None:
-        seen.append((options, current))
+    def fake_select(
+        threads: list[ThreadInfo],
+        *,
+        current: str | None = None,
+        timezone_name: str = "UTC",
+    ) -> str | None:
+        seen.append((list(threads), current, timezone_name))
         return tid1
 
     monkeypatch.setattr(channel, "_prompt_toolkit_available", lambda: True)
-    monkeypatch.setattr("doudou.channels.cli_threads.select_thread_dialog", fake_select)
+    monkeypatch.setattr("doudou.channels.cli_threads.select_thread_picker", fake_select)
 
     keep_going = await channel._handle_command("/threads", conversation_id="local")
     assert keep_going is True
 
-    options, current = seen[0]
-    labels = dict(options)
+    threads, current, timezone_name = seen[0]
+    by_id = {item.thread_id: item for item in threads}
     assert current == tid2
-    assert tid1 in labels
-    assert tid2 in labels
+    assert timezone_name == settings.app.runtime.timezone
+    assert by_id[tid1].preview == "第一条消息"
+    assert by_id[tid2].preview == "第二条消息"
 
     output = buf.getvalue()
     assert "历史会话" not in output
@@ -326,7 +333,7 @@ async def test_cli_channel_threads_command_cancel_keeps_thread(
     settings: Settings,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """取消悬浮框时不应切换当前会话。"""
+    """取消选择器时不应切换当前会话。"""
     model = ScriptedChatModel(steps=[AIMessage(content="收到一"), AIMessage(content="收到二")])
     bundle = build_agent(settings, model=model, extra_tools=())
     runner = AgentRunner(bundle)
@@ -340,8 +347,8 @@ async def test_cli_channel_threads_command_cancel_keeps_thread(
 
     monkeypatch.setattr(channel, "_prompt_toolkit_available", lambda: True)
     monkeypatch.setattr(
-        "doudou.channels.cli_threads.select_thread_dialog",
-        lambda _options, *, current=None: None,
+        "doudou.channels.cli_threads.select_thread_picker",
+        lambda _threads, *, current=None, timezone_name="UTC": None,
     )
 
     assert await channel._handle_command("/threads", conversation_id="local") is True

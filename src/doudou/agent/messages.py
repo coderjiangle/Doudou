@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from langchain_core.messages import BaseMessage, HumanMessage
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from doudou.utils.text import content_to_text, truncate
+
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_DATA_URL_CHARS = 4 * ((MAX_IMAGE_BYTES + 2) // 3) + 64
@@ -303,3 +305,21 @@ def strip_display_annotations_text(text: str) -> str:
 def strip_display_annotations_message(message: BaseMessage) -> BaseMessage:
     """从历史消息中移除内部锚点与时间上下文标记以便面向用户展示。"""
     return _strip_markers_message(message, _DISPLAY_ANNOTATION_PREFIXES)
+
+
+def message_preview(content: str | list[Any] | None, *, max_chars: int = 80) -> str:
+    """将消息内容拍平成单行摘要；剥离内部锚点并为图片块保留计数占位。"""
+    raw_text = strip_display_annotations_text(content_to_text(content))
+    text = " ".join(raw_text.split())
+    if isinstance(content, list):
+        count = sum(
+            1
+            for block in content
+            if isinstance(block, dict) and block.get("type") in {"image", "image_url"}
+        )
+        if count:
+            marker = f"[图片×{count}]"
+            text = f"{text} {marker}".strip()
+    if max_chars > 0 and text:
+        return truncate(text, max_chars)
+    return text

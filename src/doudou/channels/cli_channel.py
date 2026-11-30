@@ -7,10 +7,8 @@ import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain_core.messages import BaseMessage
 from rich.console import Console
@@ -22,14 +20,14 @@ from rich.status import Status
 from rich.table import Table
 
 from doudou.agent.events import RunEvent
-from doudou.agent.messages import MAX_IMAGE_BYTES, MAX_IMAGES, ImageInput
+from doudou.agent.messages import MAX_IMAGE_BYTES, MAX_IMAGES, ImageInput, message_preview
 from doudou.agent.react import ApprovalHook, RunResult, ToolApprovalRequest
 from doudou.channels.base import InboundMessage, OutboundMessage
-from doudou.gateway.history import ThreadInfo
+from doudou.gateway.history import ThreadInfo, format_thread_time
 from doudou.gateway.runner import RunnerLike
 from doudou.gateway.schema import RunRequest
 from doudou.observability.logging import get_logger
-from doudou.utils.text import content_to_text, truncate
+from doudou.utils.text import truncate
 
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
@@ -38,7 +36,6 @@ logger = get_logger(__name__)
 
 DEFAULT_CONVERSATION = "local"
 MAX_TOOL_RESULT_CHARS = 300
-MAX_IMAGE_MIB = MAX_IMAGE_BYTES // (1024 * 1024)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +49,7 @@ class _CommandSpec:
 
 _COMMANDS: tuple[_CommandSpec, ...] = (
     _CommandSpec("/new", "/new", "开启新会话（换新的 thread，清空上下文）"),
-    _CommandSpec("/threads", "/threads", "打开历史会话选择框，继续之前的对话"),
+    _CommandSpec("/threads", "/threads", "打开历史会话选择器，搜索并继续之前的对话"),
     _CommandSpec(
         "/image",
         "/image [路径]",
@@ -64,17 +61,6 @@ _COMMANDS: tuple[_CommandSpec, ...] = (
     _CommandSpec("/exit", "/exit", "退出"),
     _CommandSpec("/quit", "/quit", "退出（同 /exit）"),
 )
-
-
-def _render_commands(console: Console, commands: Sequence[_CommandSpec], *, title: str) -> None:
-    """以表格列出命令与说明，供 ``/help`` 使用。"""
-    console.print(f"[bold]{escape(title)}[/bold]")
-    table = Table(show_header=True, header_style="bold")
-    table.add_column("命令", style="bold")
-    table.add_column("说明", style="dim")
-    for spec in commands:
-        table.add_row(escape(spec.usage), escape(spec.description))
-    console.print(table)
 
 
 class CliImageError(ValueError):
@@ -115,25 +101,31 @@ class _RenderState:
 _LIVE_REFRESH_INTERVAL = 0.04
 
 
+def _read_image_bytes(path: Path) -> tuple[Path, bytes]:
+    """在工作线程里完成路径展开、体积预检与读取，减少线程切换开销。"""
+    resolved = path.expanduser()
+    try:
+        size = resolved.stat().st_size
+    except OSError as exc:
+        raise CliImageError(f"无法读取图片 {resolved}：{exc}") from exc
+    if not size:
+        raise CliImageError(f"图片为空：{resolved}")
+    if size > MAX_IMAGE_BYTES:
+        max_mib = MAX_IMAGE_BYTES // (1024 * 1024)
+        raise CliImageError(f"单张图片不能超过 {max_mib} MiB：{resolved}")
+    try:
+        return resolved, resolved.read_bytes()
+    except OSError as exc:
+        raise CliImageError(f"无法读取图片 {resolved}：{exc}") from exc
+
+
 async def load_image_file(path: Path) -> ImageInput:
     """读取本地图片并转成可随消息发送的 ``ImageInput``。
 
     终端只能接收文件路径，不能直接粘贴图片二进制；这里用 ``to_thread`` 读取，
     并复用 :class:`ImageInput` 的格式与大小校验，避免 CLI 与通道各写一套规则。
     """
-    resolved = await asyncio.to_thread(path.expanduser)
-    try:
-        stat = await asyncio.to_thread(resolved.stat)
-    except OSError as exc:
-        raise CliImageError(f"无法读取图片 {resolved}：{exc}") from exc
-    if not stat.st_size:
-        raise CliImageError(f"图片为空：{resolved}")
-    if stat.st_size > MAX_IMAGE_BYTES:
-        raise CliImageError(f"单张图片不能超过 {MAX_IMAGE_MIB} MiB：{resolved}")
-    try:
-        data = await asyncio.to_thread(resolved.read_bytes)
-    except OSError as exc:
-        raise CliImageError(f"无法读取图片 {resolved}：{exc}") from exc
+    resolved, data = await asyncio.to_thread(_read_image_bytes, path)
     try:
         image = ImageInput.from_bytes(data)
     except ValueError as exc:
@@ -146,7 +138,8 @@ async def load_image_files(paths: Sequence[Path]) -> tuple[ImageInput, ...]:
     """读取一组图片；超过单条消息上限时直接拒绝。"""
     if len(paths) > MAX_IMAGES:
         raise CliImageError(f"每条消息最多支持 {MAX_IMAGES} 张图片。")
-    return tuple([await load_image_file(path) for path in paths])
+    images = [await load_image_file(path) for path in paths]
+    return tuple(images)
 
 
 def _strip_path_quotes(value: str) -> str:
@@ -272,8 +265,7 @@ class CliChannel:
             from doudou.channels.cli_completion import (
                 PROMPT_STYLE,
                 SlashCommandCompleter,
-                add_completion_border,
-                build_key_bindings,
+                attach_command_menu,
             )
 
             self._prompt_session = PromptSession(
@@ -284,10 +276,9 @@ class CliChannel:
                 complete_while_typing=True,
                 auto_suggest=AutoSuggestFromHistory(),
                 history=InMemoryHistory(),
-                key_bindings=build_key_bindings(),
                 style=PROMPT_STYLE,
             )
-            add_completion_border(self._prompt_session)
+            attach_command_menu(self._prompt_session)
         return self._prompt_session
 
     def _prompt_toolkit_available(self) -> bool:
@@ -552,7 +543,13 @@ class CliChannel:
         self.console.print("[dim]输入 / 弹出命令菜单，/exit 退出。[/dim]\n")
 
     def _show_help(self) -> None:
-        _render_commands(self.console, _COMMANDS, title="可用命令")
+        self.console.print("[bold]可用命令[/bold]")
+        table = Table(show_header=True, header_style="bold")
+        table.add_column("命令", style="bold")
+        table.add_column("说明", style="dim")
+        for spec in _COMMANDS:
+            table.add_row(escape(spec.usage), escape(spec.description))
+        self.console.print(table)
         self.console.print(
             "[dim]直接输入内容即向助手提问；已附加图片时直接回车可只发送图片。[/dim]"
         )
@@ -633,29 +630,26 @@ class CliChannel:
             return
         if not self._prompt_toolkit_available():
             self.console.print(
-                "[yellow]当前终端不支持悬浮选择框；请在交互式终端中使用 /threads。[/yellow]"
+                "[yellow]当前终端不支持交互式会话选择器；请改用 doudou threads --list。[/yellow]"
             )
             return
 
         current_id = self._active_threads.get(conversation_id)
-        options = _thread_options(
-            threads,
-            timezone_name=self.runner.settings.app.runtime.timezone,
-        )
-        from doudou.channels.cli_threads import select_thread_dialog
+        from doudou.channels.cli_threads import select_thread_picker
 
         try:
             selected_id = await asyncio.to_thread(
-                select_thread_dialog,
-                options,
+                select_thread_picker,
+                threads,
                 current=current_id,
+                timezone_name=self.runner.settings.app.runtime.timezone,
             )
         except (EOFError, KeyboardInterrupt):
             self.console.print()
             return
         except Exception as exc:
             logger.warning("cli.thread_dialog_failed", error=str(exc))
-            self.console.print(f"[yellow]打开会话选择框失败：{escape(str(exc))}[/yellow]")
+            self.console.print(f"[yellow]打开会话选择器失败：{escape(str(exc))}[/yellow]")
             return
 
         if selected_id is None:
@@ -804,32 +798,6 @@ def _format_args(args: dict[str, Any]) -> str:
     return f"({truncate(rendered, 120)})"
 
 
-def _format_thread_time(dt: datetime | None, timezone_name: str) -> str:
-    if dt is None:
-        return "—"
-    try:
-        tz = ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
-        tz = ZoneInfo("UTC")
-    return f"{dt.astimezone(tz):%Y-%m-%d %H:%M}"
-
-
-def _thread_options(
-    threads: Sequence[ThreadInfo],
-    *,
-    timezone_name: str,
-) -> list[tuple[str, str]]:
-    """把历史会话格式化成悬浮选择框里的 ``(thread_id, 展示文本)``。"""
-    return [
-        (
-            item.thread_id,
-            f"{item.thread_id}  {item.channel or '—'}  "
-            f"{item.message_count} 条  {_format_thread_time(item.updated_at, timezone_name)}",
-        )
-        for item in threads
-    ]
-
-
 def render_threads_table(
     console: Console,
     threads: Sequence[ThreadInfo],
@@ -841,6 +809,7 @@ def render_threads_table(
     table = Table(title="历史会话")
     table.add_column("编号", justify="right", style="cyan")
     table.add_column("会话 ID", style="bold")
+    table.add_column("摘要")
     table.add_column("渠道", style="dim")
     table.add_column("消息数", justify="right")
     table.add_column("更新时间", style="dim")
@@ -850,9 +819,10 @@ def render_threads_table(
         table.add_row(
             marker,
             item.thread_id,
+            truncate(item.preview, 32) if item.preview else "—",
             item.channel or "—",
             str(item.message_count),
-            _format_thread_time(item.updated_at, timezone_name),
+            format_thread_time(item.updated_at, timezone_name),
         )
     console.print(table)
 
@@ -885,32 +855,16 @@ def print_thread_preview(
     for msg in messages:
         if msg.type not in {"human", "ai"}:
             continue
-        text = _preview_content(msg.content)
+        text = message_preview(msg.content, max_chars=80)
         if not text:
             continue
         label = "你" if msg.type == "human" else "助手"
-        turns.append((label, truncate(text, 80)))
+        turns.append((label, text))
     if not turns:
         console.print("[dim]（该会话暂无历史对话内容）[/dim]")
         return
     for label, preview in turns[-max_items:]:
         console.print(f"[dim]  {label}：{preview}[/dim]")
-
-
-def _preview_content(content: str | list[Any] | None) -> str:
-    """把历史消息拍平成单行预览；纯图片消息用占位标记表示。"""
-    text = " ".join(content_to_text(content).split())
-    if not isinstance(content, list):
-        return text
-    count = sum(
-        1
-        for block in content
-        if isinstance(block, dict) and block.get("type") in {"image", "image_url"}
-    )
-    if not count:
-        return text
-    marker = f"[图片×{count}]"
-    return f"{text} {marker}".strip()
 
 
 def _usage_text(usage: dict[str, int]) -> str:

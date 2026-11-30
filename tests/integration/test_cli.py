@@ -262,6 +262,93 @@ scheduler:
     assert "接着刚才聊" in contents
 
 
+def test_threads_command_uses_inline_picker_on_tty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """交互式 TTY 下 ``doudou threads`` 应调用行内可搜索选择器。"""
+    from collections.abc import Sequence
+
+    from langchain_core.messages import HumanMessage
+
+    from doudou.config.loader import load_settings
+    from doudou.gateway.history import ThreadInfo
+    from doudou.storage.database import create_database
+    from doudou.storage.history import SqlHistoryStore
+
+    home = tmp_path / "home"
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    home.mkdir()
+    db_path = (home / "data" / "doudou.db").as_posix()
+    (cfg / "config.yaml").write_text(
+        f"""\
+version: 1
+runtime:
+  log_level: ERROR
+  timezone: Asia/Shanghai
+server:
+  host: 127.0.0.1
+  port: 18934
+agent:
+  name: ThreadsTtyTest
+  system_prompt_file: null
+  skills: []
+storage:
+  database_url: sqlite+aiosqlite:///{db_path}
+  history: database
+mcp:
+  enabled: false
+scheduler:
+  enabled: false
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOUDOU_HOME", str(home))
+    monkeypatch.setenv("DOUDOU_MODEL_PRIMARY", "scripted:demo")
+    settings = load_settings(config_dir=cfg)
+
+    async def _seed() -> None:
+        db = create_database(settings.app.storage)
+        await db.create_schema()
+        await SqlHistoryStore(db).append(
+            "t-tty",
+            [HumanMessage(content="TTY 历史话题"), AIMessage(content="历史答复")],
+            channel="cli",
+            conversation_id="local",
+        )
+        await db.dispose()
+
+    asyncio.run(_seed())
+
+    picked: list[str] = []
+
+    def fake_picker(
+        threads: Sequence[ThreadInfo], *, current: str | None = None, timezone_name: str = "UTC"
+    ) -> str:
+        picked.extend(item.preview for item in threads if item.thread_id == "t-tty")
+        return "t-tty"
+
+    monkeypatch.setattr(
+        "doudou.cli.main.sys",
+        SimpleNamespace(
+            stdin=SimpleNamespace(isatty=lambda: True),
+            stdout=SimpleNamespace(isatty=lambda: True),
+        ),
+    )
+    monkeypatch.setattr("doudou.channels.cli_threads.select_thread_picker", fake_picker)
+
+    resumed = runner.invoke(
+        app,
+        ["threads", "--model", "scripted:demo", "--config-dir", str(cfg)],
+        input="/exit\n",
+    )
+
+    assert resumed.exit_code == 0, resumed.output
+    assert picked == ["TTY 历史话题"]
+    assert "已切换到会话" in resumed.output
+    assert "t-tty" in resumed.output
+
+
 # --------------------------------------------------------------------------- 单轮对话
 
 

@@ -74,6 +74,7 @@ class ThreadSummary(BaseModel):
     channel: str | None = None
     conversation_id: str | None = None
     message_count: int = 0
+    preview: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

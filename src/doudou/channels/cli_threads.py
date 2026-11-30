@@ -8,8 +8,7 @@ from dataclasses import dataclass, field
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.formatted_text import StyleAndTextTuples
-from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent, merge_key_bindings
-from prompt_toolkit.key_binding.defaults import load_key_bindings
+from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.processors import BeforeInput
@@ -229,25 +228,35 @@ def _build_picker(
     def _prev(event: KeyPressEvent) -> None:
         state.move(-1)
 
+    def _finish(event: KeyPressEvent, value: str | None) -> None:
+        # KeyProcessor 在未匹配连击回溯（如 Esc 后紧跟 Ctrl+C）时不会重新检查 app.is_done，
+        # 同一批次按键可能连续触发退出绑定；先判重避免抛出 Return value already set。
+        if not event.app.is_done:
+            event.app.exit(result=value)
+
     @bindings.add("enter")
     def _confirm(event: KeyPressEvent) -> None:
         selected = state.selected_thread()
         if selected is not None:
-            event.app.exit(result=selected.thread_id)
+            _finish(event, selected.thread_id)
 
     @bindings.add("escape")
-    @bindings.add("c-c")
+    @bindings.add("c-c", eager=True)
     def _cancel(event: KeyPressEvent) -> None:
-        event.app.exit(result=None)
+        _finish(event, None)
 
-    return Application(
+    app: Application[str | None] = Application(
         layout=Layout(container, focused_element=search_window),
-        key_bindings=merge_key_bindings([load_key_bindings(), bindings]),
+        key_bindings=bindings,
         style=THREAD_PICKER_STYLE,
         mouse_support=False,
         full_screen=False,
         erase_when_done=True,
     )
+    # 缩短 ESC 前缀等待窗口，避免用户按 Esc 未立刻反应而紧接着按 Ctrl+C；
+    # 50ms 仍足以接收终端发出的方向键序列。
+    app.ttimeoutlen = 0.05
+    return app
 
 
 def select_thread_picker(

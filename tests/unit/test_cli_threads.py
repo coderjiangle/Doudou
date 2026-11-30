@@ -104,4 +104,35 @@ def test_thread_picker_confirm_move_filter_and_cancel() -> None:
     with create_pipe_input() as pipe:
         with create_app_session(input=pipe, output=DummyOutput()):
             app = _build_picker(items)
-            assert app.run(pre_run=lambda: pipe.send_text("\x03")) is None
+            assert (
+                app.run(pre_run=lambda: pipe.send_text("\x03"), set_exception_handler=False) is None
+            )
+
+    with create_pipe_input() as pipe:
+        with create_app_session(input=pipe, output=DummyOutput()):
+            app = _build_picker(items)
+            # Esc 后紧跟 Ctrl+C 或 Enter 属于同一轮连击回溯，不应二次调用 app.exit() 抛异常。
+            assert (
+                app.run(pre_run=lambda: pipe.send_text("\x1b\x03"), set_exception_handler=False)
+                is None
+            )
+
+    with create_pipe_input() as pipe:
+        with create_app_session(input=pipe, output=DummyOutput()):
+            app = _build_picker(items)
+            assert (
+                app.run(pre_run=lambda: pipe.send_text("\x1b\r"), set_exception_handler=False)
+                is None
+            )
+
+    with create_pipe_input() as pipe:
+        with create_app_session(input=pipe, output=DummyOutput()):
+            app = _build_picker(items)
+            # 确认默认行编辑键位（Backspace）依然可用
+            assert (
+                app.run(
+                    pre_run=lambda: pipe.send_text("报错x\x7f\r"),
+                    set_exception_handler=False,
+                )
+                == "t-beta"
+            )

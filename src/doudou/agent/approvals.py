@@ -216,6 +216,12 @@ class ApprovalBroker:
             await asyncio.wait_for(request.event.wait(), timeout=self.timeout)
         except TimeoutError:
             return await self._expire(request)
+        except asyncio.CancelledError:
+            if request.status == "pending":
+                request.status = "expired"
+                request.reason = "运行已中断，确认已取消"
+                request.decided_at = datetime.now(UTC)
+            raise
         outcome = self._decisions.get(request.call_id)
         if outcome is None:
             # 决策是按 approval_id 落的；这里从状态反推。

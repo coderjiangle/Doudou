@@ -319,3 +319,24 @@ def test_approval_decided_card_has_no_buttons() -> None:
     assert "已拒绝执行" in rendered
     assert "tag': 'action'" not in rendered
     assert "button" not in rendered
+
+
+async def test_cancelled_request_marks_pending_as_expired(broker: ApprovalBroker) -> None:
+    """外部取消等待中的确认请求时，应将待决状态收口避免悬空。"""
+    notified = asyncio.Event()
+
+    async def on_request(_request: object) -> None:
+        notified.set()
+
+    broker.on_request = on_request
+    task = asyncio.create_task(
+        broker.request(tool_name="shell_exec", args={"command": "echo hi"}, call_id="c-cancel")
+    )
+    await asyncio.wait_for(notified.wait(), timeout=2.0)
+    assert len(broker.pending) == 1
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert broker.pending == []

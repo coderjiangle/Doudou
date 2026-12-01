@@ -5,11 +5,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
+import pytest
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import CompleteEvent
+from prompt_toolkit.data_structures import Size
 from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.key_binding import KeyPress
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout.containers import (
     ConditionalContainer,
     FloatContainer,
@@ -20,10 +26,13 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.layout import walk
 from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
 from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.output.vt100 import Vt100_Output
 
 from doudou.channels.cli_completion import (
     PROMPT_STYLE,
     SlashCommandCompleter,
+    _is_win32_shift_enter,
+    _ShiftEnterInput,
     attach_command_menu,
 )
 
@@ -69,6 +78,7 @@ def test_non_slash_text_has_no_completions() -> None:
 
     assert _complete(completer, "") == []
     assert _complete(completer, "你好") == []
+    assert _complete(completer, "/help\n第二行") == []
 
 
 def test_image_argument_completes_paths_even_with_extra_spaces(tmp_path: Path) -> None:
@@ -187,3 +197,125 @@ async def test_tab_completes_without_submitting() -> None:
 async def test_escape_dismisses_command_menu() -> None:
     """按 Esc 仅收起命令菜单，保留已输入前缀继续编辑或提交。"""
     assert await _run_session("/t", "\x1bh\r") == "/th"
+
+
+@pytest.mark.parametrize(
+    "shift_enter",
+    ["\x1b[13;2u", "\x1b[13;2:1u", "\x1b[27;2;13~"],
+)
+async def test_shift_enter_inserts_newline_instead_of_submitting(shift_enter: str) -> None:
+    """Shift+Enter（CSI u 与 modifyOtherKeys）只换行不提交，最后普通 Enter 一并发送。"""
+    result = await _run_session("第一行", f"{shift_enter}第二行\x1b[13;2:3u\r", wait_menu=False)
+    assert result == "第一行\n第二行"
+
+
+async def test_shift_enter_closes_slash_menu_and_inserts_newline() -> None:
+    """命令菜单展开时按 Shift+Enter 应取消补全并换行，不误触发命令提交。"""
+    result = await _run_session("/t", "\x1b[13;2u第二行\r")
+    assert result == "/t\n第二行"
+
+
+def test_shift_enter_input_decodes_kitty_ctrl_c_esc_and_enter() -> None:
+    """启用 Kitty 标志后，CSI u 形式的 Ctrl+C、Esc 与普通 Enter 应准确还原为对应按键。"""
+    with create_pipe_input() as pipe:
+        wrapped = _ShiftEnterInput(pipe)
+        pipe.send_text("\x1b[99;5u\x1b[27u\x1b[13u")
+        assert wrapped.read_keys() == [
+            KeyPress(Keys.ControlC, "\x03"),
+            KeyPress(Keys.Escape, "\x1b"),
+            KeyPress(Keys.ControlM, "\r"),
+        ]
+
+
+def test_shift_enter_input_handles_split_csi_u_and_vt_protocol() -> None:
+    """拆包的 CSI u 序列应在后续分片到达时拼回；VT 输出端应成对启用与关闭协议。"""
+    import io
+
+    out_buf = io.StringIO()
+    vt_out = Vt100_Output(out_buf, lambda: Size(24, 80))
+
+    with create_pipe_input() as pipe:
+        wrapped = _ShiftEnterInput(pipe, output=vt_out)
+        with wrapped.raw_mode():
+            pipe.send_text("\x1b[13;")
+            assert wrapped.read_keys() == []
+            pipe.send_text("2u")
+            assert wrapped.read_keys() == [
+                KeyPress(Keys.Escape, ""),
+                KeyPress(Keys.ControlJ, "\n"),
+            ]
+
+    rendered = out_buf.getvalue()
+    assert "\x1b[>4;1m\x1b[>1u" in rendered
+    assert "\x1b[<u\x1b[>4m" in rendered
+
+
+def test_win32_shift_enter_record_detection_and_hook(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows 控制台下 SHIFT_PRESSED + VK_RETURN 应识别为 Shift+Enter 且退出 raw_mode 后还原。"""
+    assert _is_win32_shift_enter(
+        SimpleNamespace(KeyDown=True, VirtualKeyCode=0x0D, ControlKeyState=0x10)
+    )
+    assert not _is_win32_shift_enter(
+        SimpleNamespace(KeyDown=True, VirtualKeyCode=0x0D, ControlKeyState=0x00)
+    )
+    assert not _is_win32_shift_enter(
+        SimpleNamespace(KeyDown=True, VirtualKeyCode=0x0D, ControlKeyState=0x18)
+    )
+
+    from contextlib import nullcontext
+
+    class FakeReader:
+        def _event_to_key_presses(self, ev: Any) -> list[KeyPress]:
+            return [KeyPress(Keys.ControlM, "\r")]
+
+    class FakeWin32Input:
+        closed = False
+
+        def __init__(self) -> None:
+            self.console_input_reader = FakeReader()
+
+        def fileno(self) -> int:
+            return 0
+
+        def typeahead_hash(self) -> str:
+            return "fake"
+
+        def read_keys(self) -> list[KeyPress]:
+            return []
+
+        def flush_keys(self) -> list[KeyPress]:
+            return []
+
+        def flush(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        def raw_mode(self) -> Any:
+            return nullcontext()
+
+        def cooked_mode(self) -> Any:
+            return nullcontext()
+
+        def attach(self, _cb: Any) -> Any:
+            return nullcontext()
+
+        def detach(self) -> Any:
+            return nullcontext()
+
+    monkeypatch.setattr("doudou.channels.cli_completion.sys.platform", "win32")
+    fake = FakeWin32Input()
+    orig = fake.console_input_reader._event_to_key_presses
+    wrapped = _ShiftEnterInput(fake)  # type: ignore[arg-type]
+    with wrapped.raw_mode():
+        shift_ev = SimpleNamespace(KeyDown=True, VirtualKeyCode=0x0D, ControlKeyState=0x10)
+        plain_ev = SimpleNamespace(KeyDown=True, VirtualKeyCode=0x0D, ControlKeyState=0x00)
+        assert fake.console_input_reader._event_to_key_presses(shift_ev) == [
+            KeyPress(Keys.Escape, ""),
+            KeyPress(Keys.ControlJ, "\n"),
+        ]
+        assert fake.console_input_reader._event_to_key_presses(plain_ev) == [
+            KeyPress(Keys.ControlM, "\r")
+        ]
+    assert fake.console_input_reader._event_to_key_presses == orig

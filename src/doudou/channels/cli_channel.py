@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
+from weakref import WeakKeyDictionary
 
 from langchain_core.messages import BaseMessage
 from rich.console import Console
@@ -99,6 +102,218 @@ class _RenderState:
 
 #: 流式 ``Live`` 刷新的最小间隔（秒），兼顾跟手度与大代码块重绘开销。
 _LIVE_REFRESH_INTERVAL = 0.04
+#: 生成期间轮询 Esc 按键的间隔（秒），兼顾手感与极低 CPU 占用。
+_ESCAPE_POLL_INTERVAL = 0.03
+#: 判断独立 Esc 与 CSI/SS3 组合键前缀的时间窗（秒）。
+_ESCAPE_SEQUENCE_GRACE = 0.025
+
+
+class _EscapeSession(Protocol):
+    """非阻塞终端 Esc 按键会话抽象（兼容 Windows 控制台、POSIX 终端与单测替身）。"""
+
+    def activate(self) -> None: ...
+    def deactivate(self) -> None: ...
+    def poll_escape(self) -> bool: ...
+
+
+class _CustomEscapeSession:
+    """将测试或调用方注入的布尔轮询函数适配为 ``_EscapeSession``。"""
+
+    def __init__(self, poller: Callable[[], bool]) -> None:
+        self._poller = poller
+
+    def activate(self) -> None:
+        return None
+
+    def deactivate(self) -> None:
+        return None
+
+    def poll_escape(self) -> bool:
+        return bool(self._poller())
+
+
+class _Win32EscapeSession:
+    """Windows 控制台下的 Esc 按键检测（显式忽略非 Esc 键及转义前缀，不拦截 Ctrl+C）。"""
+
+    def activate(self) -> None:
+        return None
+
+    def deactivate(self) -> None:
+        return None
+
+    def poll_escape(self) -> bool:
+        import msvcrt
+
+        while msvcrt.kbhit():
+            ch = msvcrt.getwch()
+            if ch in ("\x00", "\xe0"):
+                if msvcrt.kbhit():
+                    msvcrt.getwch()
+                continue
+            if ch != "\x1b":
+                continue
+            # 短暂确认是否紧随 `[`/`O` 转义尾字符，避免把方向键/焦点序列前缀误判为 Esc。
+            time.sleep(_ESCAPE_SEQUENCE_GRACE)
+            if msvcrt.kbhit():
+                nxt = msvcrt.getwch()
+                if nxt in ("[", "O"):
+                    deadline = time.monotonic() + 0.015
+                    while time.monotonic() < deadline and msvcrt.kbhit():
+                        msvcrt.getwch()
+                    continue
+            return True
+        return False
+
+
+class _PosixEscapeSession:
+    """POSIX 终端下的 cbreak 模式 Esc 检测（保留 ISIG，确保 Ctrl+C 仍走进程 SIGINT）。"""
+
+    def __init__(self, stream: Any) -> None:
+        self._fd = int(stream.fileno())
+        self._old_attrs: list[Any] | None = None
+
+    def activate(self) -> None:
+        if self._old_attrs is not None or sys.platform == "win32":
+            return
+        import termios
+
+        try:
+            old = termios.tcgetattr(self._fd)
+            new = list(old)
+            # 仅关闭 ECHO 与 ICANON（保留 ISIG 与 OPOST），保证 Ctrl+C 仍走 SIGINT 且不破坏换行。
+            new[3] = int(new[3]) & ~(termios.ECHO | termios.ICANON)
+            cc = list(new[6])
+            cc[termios.VMIN] = 1
+            cc[termios.VTIME] = 0
+            new[6] = cc
+            termios.tcsetattr(self._fd, termios.TCSADRAIN, new)
+            self._old_attrs = old
+        except (OSError, termios.error):
+            self._old_attrs = None
+
+    def deactivate(self) -> None:
+        if self._old_attrs is None or sys.platform == "win32":
+            return
+        import termios
+
+        try:
+            termios.tcsetattr(self._fd, termios.TCSADRAIN, self._old_attrs)
+        except (OSError, termios.error):
+            pass
+        finally:
+            self._old_attrs = None
+
+    def poll_escape(self) -> bool:
+        if self._old_attrs is None or sys.platform == "win32":
+            return False
+        import select
+
+        while select.select([self._fd], [], [], 0)[0]:
+            data = os.read(self._fd, 1)
+            if not data:
+                return False
+            if data != b"\x1b":
+                continue
+            # 若紧随后续字节到达，属于方向键/焦点事件等 ANSI 序列，排空后继续，不视为独立 Esc。
+            if select.select([self._fd], [], [], _ESCAPE_SEQUENCE_GRACE)[0]:
+                for _ in range(64):
+                    if not select.select([self._fd], [], [], 0.005)[0]:
+                        break
+                    if not os.read(self._fd, 1):
+                        break
+                continue
+            return True
+        return False
+
+
+class _EscapeMonitor:
+    """协调单轮运行期间的 Esc 监听器与交互式确认时的标准输入临时让权。"""
+
+    def __init__(self, session: _EscapeSession) -> None:
+        self._session = session
+        self._pause_depth = 0
+        self._active = False
+        self._stopped = False
+
+    def start(self) -> None:
+        if self._stopped or self._active or self._pause_depth > 0:
+            return
+        self._session.activate()
+        self._active = True
+
+    def stop(self) -> None:
+        self._stopped = True
+        if self._active:
+            self._session.deactivate()
+            self._active = False
+
+    def pause(self) -> None:
+        self._pause_depth += 1
+        if self._active:
+            self._session.deactivate()
+            self._active = False
+
+    def resume(self) -> None:
+        if self._pause_depth > 0:
+            self._pause_depth -= 1
+        if self._pause_depth == 0 and not self._stopped and not self._active:
+            self._session.activate()
+            self._active = True
+
+    async def watch(self, target: asyncio.Task[Any], on_escape: Callable[[], None]) -> None:
+        """非阻塞轮询 Esc；命中时先触发回调并取消目标任务，不拦截 Ctrl+C。"""
+        self.start()
+        try:
+            while not target.done():
+                if self._pause_depth == 0 and self._active and self._session.poll_escape():
+                    logger.info("cli.escape_interrupt")
+                    on_escape()
+                    target.cancel()
+                    return
+                await asyncio.sleep(_ESCAPE_POLL_INTERVAL)
+        finally:
+            self.stop()
+
+
+#: 记录各 ``Console`` 当前活动的 Esc 监听器，供 ``make_approval_hook`` 暂停让出 stdin。
+_ACTIVE_ESCAPE_MONITORS: WeakKeyDictionary[Console, _EscapeMonitor] = WeakKeyDictionary()
+
+
+@asynccontextmanager
+async def _suspend_escape_monitor(console: Console) -> AsyncIterator[None]:
+    """在 ``Confirm.ask`` 期间暂停 Esc 监听器并恢复终端行缓冲，避免争夺标准输入。"""
+    monitor = _ACTIVE_ESCAPE_MONITORS.get(console)
+    if monitor is None:
+        yield
+        return
+    monitor.pause()
+    try:
+        yield
+    finally:
+        monitor.resume()
+
+
+def _stream_is_tty(stream: Any) -> bool:
+    if stream is None:
+        return False
+    isatty = getattr(stream, "isatty", None)
+    if not callable(isatty):
+        return False
+    try:
+        return bool(isatty())
+    except Exception:
+        return False
+
+
+def _can_monitor_terminal_escape(console: Console) -> bool:
+    """仅当 ``console`` 与 ``sys.stdin`` 都绑定到真实交互终端时才启用按键监听。"""
+    return console.is_terminal and _stream_is_tty(console.file) and _stream_is_tty(sys.stdin)
+
+
+def _build_default_escape_session() -> _EscapeSession:
+    if sys.platform == "win32":
+        return _Win32EscapeSession()
+    return _PosixEscapeSession(sys.stdin)
 
 
 def _read_image_bytes(path: Path) -> tuple[Path, bytes]:
@@ -169,6 +384,7 @@ class CliChannel:
         show_tool_calls: bool = True,
         max_tool_result_chars: int = MAX_TOOL_RESULT_CHARS,
         render_markdown: bool = True,
+        escape_poller: Callable[[], bool] | None = None,
     ) -> None:
         self.runner = runner
         self.stream = stream
@@ -179,6 +395,7 @@ class CliChannel:
         self.show_tool_calls = show_tool_calls
         self.max_tool_result_chars = max_tool_result_chars
         self.render_markdown = render_markdown
+        self._escape_poller = escape_poller
         self._state = _RenderState()
         self._active_threads: dict[str, str] = {}
         self._pending_images: list[_PendingImage] = []
@@ -235,15 +452,70 @@ class CliChannel:
             thread_id=self._active_threads.get(conversation_id),
             images=tuple(images),
         )
-        thread_id = await self.runner.resolve_thread(request)
-        self._state.reset()
+        captured_events: list[RunEvent] = []
+        resolved_thread_ref: list[str] = []
 
-        if self.stream:
-            result = await self._consume(
-                self.runner.astream(request, thread_id=thread_id), thread_id=thread_id
-            )
+        async def _run_turn() -> tuple[str, RunResult]:
+            resolved = await self.runner.resolve_thread(request)
+            resolved_thread_ref.append(resolved)
+            self._state.reset()
+            if self.stream:
+                turn_result = await self._consume(
+                    self.runner.astream(request, thread_id=resolved),
+                    thread_id=resolved,
+                    events_out=captured_events,
+                )
+            else:
+                turn_result = await self.runner.ainvoke(request, thread_id=resolved)
+            return resolved, turn_result
+
+        monitor = self._create_escape_monitor()
+        if monitor is None:
+            thread_id, result = await _run_turn()
         else:
-            result = await self.runner.ainvoke(request, thread_id=thread_id)
+            interrupted_by_esc = False
+
+            def _mark_esc() -> None:
+                nonlocal interrupted_by_esc
+                interrupted_by_esc = True
+
+            run_task = asyncio.create_task(_run_turn())
+            _ACTIVE_ESCAPE_MONITORS[self.console] = monitor
+            watch_task = asyncio.create_task(monitor.watch(run_task, _mark_esc))
+            try:
+                thread_id, result = await run_task
+            except asyncio.CancelledError:
+                if not interrupted_by_esc:
+                    raise
+                resolved_id = next(
+                    (ev.thread_id for ev in reversed(captured_events) if ev.thread_id),
+                    resolved_thread_ref[0] if resolved_thread_ref else "",
+                )
+                if resolved_id:
+                    self._active_threads[conversation_id] = resolved_id
+                if self.echo_text:
+                    self.console.print("[yellow]已按 Esc 中断本轮运行。[/yellow]")
+                messages: list[BaseMessage] = []
+                if resolved_id:
+                    with suppress(Exception):
+                        messages = await self.runner.history(resolved_id)
+                return RunResult(
+                    text="",
+                    steps=0,
+                    messages=messages,
+                    usage={},
+                    events=captured_events,
+                    ok=False,
+                    error="运行已中断（Esc）",
+                )
+            finally:
+                if not watch_task.done():
+                    watch_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await watch_task
+                if _ACTIVE_ESCAPE_MONITORS.get(self.console) is monitor:
+                    _ACTIVE_ESCAPE_MONITORS.pop(self.console, None)
+                monitor.stop()
 
         resolved_id = next(
             (ev.thread_id for ev in reversed(result.events) if ev.thread_id),
@@ -253,6 +525,13 @@ class CliChannel:
             self._active_threads[conversation_id] = resolved_id
         self._finish(result)
         return result
+
+    def _create_escape_monitor(self) -> _EscapeMonitor | None:
+        if self._escape_poller is not None:
+            return _EscapeMonitor(_CustomEscapeSession(self._escape_poller))
+        if _can_monitor_terminal_escape(self.console):
+            return _EscapeMonitor(_build_default_escape_session())
+        return None
 
     def _get_prompt_session(self) -> PromptSession[str]:
         """按需创建带命令补全的输入会话（只在交互式终端使用）。"""
@@ -270,6 +549,9 @@ class CliChannel:
 
             self._prompt_session = PromptSession(
                 message=HTML("<ansicyan><b>你 ›</b></ansicyan> "),
+                prompt_continuation=lambda width, _line, wrap: (
+                    " " * width if wrap else f"{' ' * max(0, width - 2)}· "
+                ),
                 completer=SlashCommandCompleter(
                     [(spec.name, spec.description) for spec in _COMMANDS]
                 ),
@@ -351,13 +633,20 @@ class CliChannel:
         result = await self._consume(events, thread_id=thread_id)
         self._finish(result)
 
-    async def _consume(self, stream: AsyncIterator[RunEvent], *, thread_id: str) -> RunResult:
+    async def _consume(
+        self,
+        stream: AsyncIterator[RunEvent],
+        *,
+        thread_id: str,
+        events_out: list[RunEvent] | None = None,
+    ) -> RunResult:
         """消费事件流：边渲染边聚合，返回与 ``ainvoke`` 等价的结果。"""
-        events: list[RunEvent] = []
+        events: list[RunEvent] = events_out if events_out is not None else []
         text = ""
         steps = 0
         usage: dict[str, int] = {}
         error: str | None = None
+        cancelled = False
 
         self._start_thinking()
         try:
@@ -371,10 +660,23 @@ class CliChannel:
                 elif event.type == "error":
                     error = event.text
                     steps = event.step
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
-            # 确保异常或中断退出时也会停掉 Status 与 Live，恢复终端光标。
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                with suppress(asyncio.CancelledError):
+                    await aclose()
+            # 确保异常或中断退出时也会停掉 Status 与 Live，并在中断时刷出已流出的半截正文。
             self._stop_thinking()
-            self._stop_live()
+            if cancelled and self._should_render_markdown():
+                self._flush_markdown()
+            else:
+                self._stop_live()
+                if cancelled and self._state.text_started:
+                    self.console.print()
+                    self._state.text_started = False
 
         return RunResult(
             text=text,
@@ -540,7 +842,9 @@ class CliChannel:
             f"[bold]{self.runner.settings.app.agent.name}[/bold] "
             f"[dim]· 模型 {self.runner.model_label} · {self.runner.tool_count} 个工具[/dim]"
         )
-        self.console.print("[dim]输入 / 弹出命令菜单，/exit 退出。[/dim]\n")
+        self.console.print(
+            "[dim]输入 / 弹出命令菜单，Shift+Enter 换行，生成中按 Esc 中断，/exit 退出。[/dim]\n"
+        )
 
     def _show_help(self) -> None:
         self.console.print("[bold]可用命令[/bold]")
@@ -551,7 +855,8 @@ class CliChannel:
             table.add_row(escape(spec.usage), escape(spec.description))
         self.console.print(table)
         self.console.print(
-            "[dim]直接输入内容即向助手提问；已附加图片时直接回车可只发送图片。[/dim]"
+            "[dim]直接输入内容即向助手提问（Shift+Enter 换行，生成中按 Esc 中断）；"
+            "已附加图片时直接回车可只发送图片。[/dim]"
         )
 
     async def _handle_command(self, command: str, *, conversation_id: str) -> bool:
@@ -689,7 +994,8 @@ def make_approval_hook(console: Console) -> ApprovalHook:
         args = _format_args(request.args)
         prompt = f"是否执行工具 {request.tool_name}{args}？（第 {request.step} 步）"
         try:
-            return await asyncio.to_thread(Confirm.ask, prompt, console=console)
+            async with _suspend_escape_monitor(console):
+                return await asyncio.to_thread(Confirm.ask, prompt, console=console)
         except (EOFError, KeyboardInterrupt):
             console.print("[yellow]已取消确认，视为拒绝。[/yellow]")
             return False

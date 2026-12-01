@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -144,6 +145,9 @@ def build_tools(settings: Settings) -> Sequence[BaseTool]:
             raise ShellError(
                 f"命令执行超时（>{config.timeout}s），已终止。如果是长任务，请拆分或改用其它方式。"
             ) from exc
+        except asyncio.CancelledError:
+            await _terminate(process, group=sandboxed)
+            raise
 
         elapsed = round(asyncio.get_running_loop().time() - started, 3)
         output = (stdout or b"").decode("utf-8", errors="replace")
@@ -200,7 +204,7 @@ async def _spawn_sandboxed(
 
 
 async def _terminate(process: asyncio.subprocess.Process, *, group: bool) -> None:
-    """超时后终止进程；沙箱模式下连整个进程组一起杀。
+    """超时或任务取消后终止进程；沙箱模式下连整个进程组一起杀，Windows 下连同子进程树终止。
 
     ``killpg`` / ``getpgid`` / ``SIGKILL`` 在 Windows 的 typeshed 里不存在，
     因此用 ``getattr`` 取；沙箱本身只在 Linux 上用得到。
@@ -210,12 +214,27 @@ async def _terminate(process: asyncio.subprocess.Process, *, group: bool) -> Non
     sigkill = getattr(signal, "SIGKILL", None)
 
     try:
-        if group and killpg is not None and getpgid is not None and sigkill is not None:
-            killpg(getpgid(process.pid), sigkill)
-        else:
-            process.kill()
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
+        if sys.platform == "win32" and process.pid:
+            try:
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=3,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+    finally:
+        try:
+            if process.returncode is None:
+                if group and killpg is not None and getpgid is not None and sigkill is not None:
+                    killpg(getpgid(process.pid), sigkill)
+                else:
+                    process.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
     try:
         await process.wait()
     except (ProcessLookupError, OSError):

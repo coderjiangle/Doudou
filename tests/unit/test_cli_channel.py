@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
 from langchain_core.tools import tool
 from rich.console import Console
 from rich.markdown import Markdown
@@ -595,3 +598,255 @@ def test_print_thread_preview_marks_image_only_turn() -> None:
     )
 
     assert "[图片×1]" in buf.getvalue()
+
+
+# --------------------------------------------------------------------------- Esc 中断
+
+
+def _build_stream_model(stream_fn):  # type: ignore[no-untyped-def]
+    """构造支持 ``bind_tools`` 的异步流式替身模型，便于测试中途取消与异常透传。"""
+    from langchain_core.language_models.chat_models import BaseChatModel
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    class _StreamFnModel(BaseChatModel):
+        calls: int = 0
+
+        @property
+        def _llm_type(self) -> str:
+            return "esc-interrupt-test"
+
+        def bind_tools(self, tools, **kwargs):  # type: ignore[no-untyped-def]
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # type: ignore[no-untyped-def]
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="ok"))])
+
+        async def _astream(self, messages, stop=None, run_manager=None, **kwargs):  # type: ignore[no-untyped-def]
+            self.calls += 1
+            async for chunk in stream_fn(self.calls):
+                yield chunk
+
+    return _StreamFnModel()
+
+
+async def test_cli_channel_esc_interrupts_stream_flushes_markdown_and_keeps_thread(
+    settings: Settings,
+) -> None:
+    """运行期按 Esc 应中止本轮、刷出半截正文，并保留同一会话供下一轮继续提问。"""
+    from langchain_core.outputs import ChatGenerationChunk
+
+    chunk_sent = asyncio.Event()
+    escape_ready = False
+
+    async def stream_turn(call_idx: int):  # type: ignore[no-untyped-def]
+        nonlocal escape_ready
+        if call_idx == 1:
+            yield ChatGenerationChunk(message=AIMessageChunk(content="先输出**前半段**"))
+            chunk_sent.set()
+            escape_ready = True
+            await asyncio.sleep(10)
+            return
+        yield ChatGenerationChunk(message=AIMessageChunk(content="继续同一会话的答复"))
+
+    model = _build_stream_model(stream_turn)
+    bundle = build_agent(settings, model=model, extra_tools=())
+    runner = AgentRunner(bundle)
+    console, buf = _make_tty_console()
+
+    channel = CliChannel(
+        runner,
+        stream=True,
+        console=console,
+        escape_poller=lambda: escape_ready,
+    )
+
+    result = await channel.ask("第一轮问题")
+
+    assert chunk_sent.is_set()
+    assert not result.ok
+    assert result.error == "运行已中断（Esc）"
+    rendered = buf.getvalue()
+    assert "前半段" in rendered
+    assert "已按 Esc 中断本轮运行" in rendered
+    assert channel._state.live is None
+    assert channel._state.status is None
+
+    tid = channel._active_threads["local"]
+    assert tid
+    history = await runner.history(tid)
+    assert [str(msg.content) for msg in history] == ["第一轮问题"]
+
+    escape_ready = False
+    follow_up = await channel.ask("第二轮问题")
+    assert follow_up.ok
+    assert channel._active_threads["local"] == tid
+    assert "继续同一会话的答复" in buf.getvalue()
+
+
+async def test_cli_channel_repl_recovers_on_esc_and_continues_same_thread(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """REPL 中按 Esc 中断一轮后应留在会话中等待下一条输入，而不是退出程序。"""
+    from langchain_core.outputs import ChatGenerationChunk
+
+    escape_ready = False
+
+    async def stream_turn(call_idx: int):  # type: ignore[no-untyped-def]
+        nonlocal escape_ready
+        if call_idx == 1:
+            yield ChatGenerationChunk(message=AIMessageChunk(content="半截回复"))
+            escape_ready = True
+            await asyncio.sleep(10)
+            return
+        yield ChatGenerationChunk(message=AIMessageChunk(content="第二轮顺利完成"))
+
+    bundle = build_agent(settings, model=_build_stream_model(stream_turn), extra_tools=())
+    runner = AgentRunner(bundle)
+    console, buf = _make_tty_console()
+
+    def poll() -> bool:
+        nonlocal escape_ready
+        if escape_ready:
+            escape_ready = False
+            return True
+        return False
+
+    channel = CliChannel(runner, stream=True, console=console, escape_poller=poll)
+    inputs = iter(["先写长文", "改写短句", "/exit"])
+    monkeypatch.setattr(console, "input", lambda _prompt="": next(inputs))
+
+    await channel.repl()
+
+    rendered = buf.getvalue()
+    assert "已按 Esc 中断本轮运行" in rendered
+    assert "第二轮顺利完成" in rendered
+    assert "再见" in rendered
+    history = await runner.history(channel._active_threads["local"])
+    assert [str(msg.content) for msg in history] == ["先写长文", "改写短句", "第二轮顺利完成"]
+
+
+async def test_cli_channel_ctrl_c_not_treated_as_turn_interrupt(
+    settings: Settings,
+) -> None:
+    """Ctrl+C（KeyboardInterrupt）不作为本轮打断，必须照常外抛并清理界面状态。"""
+
+    async def stream_turn(_call_idx: int):  # type: ignore[no-untyped-def]
+        raise KeyboardInterrupt
+        if False:  # pragma: no cover
+            yield None
+
+    bundle = build_agent(settings, model=_build_stream_model(stream_turn), extra_tools=())
+    console, _ = _make_tty_console()
+    channel = CliChannel(AgentRunner(bundle), stream=True, console=console)
+
+    with pytest.raises(KeyboardInterrupt):
+        await channel.ask("触发中断")
+
+    assert channel._state.live is None
+    assert channel._state.status is None
+
+
+async def test_make_approval_hook_suspends_escape_monitor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Confirm.ask 期间必须暂停并随后恢复 Esc 监听器，避免抢占 stdin。"""
+    from doudou.agent.react import ToolApprovalRequest
+    from doudou.channels.cli_channel import (
+        _ACTIVE_ESCAPE_MONITORS,
+        _EscapeMonitor,
+        make_approval_hook,
+    )
+
+    console, _ = _make_plain_console()
+    events: list[str] = []
+
+    class SpySession:
+        def activate(self) -> None:
+            events.append("activate")
+
+        def deactivate(self) -> None:
+            events.append("deactivate")
+
+        def poll_escape(self) -> bool:
+            return False
+
+    monitor = _EscapeMonitor(SpySession())
+    monitor.start()
+    _ACTIVE_ESCAPE_MONITORS[console] = monitor
+
+    def fake_confirm(*_args: object, **_kwargs: object) -> bool:
+        events.append("confirm")
+        return True
+
+    monkeypatch.setattr("doudou.channels.cli_channel.Confirm.ask", fake_confirm)
+
+    try:
+        hook = make_approval_hook(console)
+        ok = await hook(
+            ToolApprovalRequest(tool_name="workspace_write", args={}, step=1, call_id="c1")
+        )
+    finally:
+        _ACTIVE_ESCAPE_MONITORS.pop(console, None)
+        monitor.stop()
+
+    assert ok is True
+    assert events == ["activate", "deactivate", "confirm", "activate", "deactivate"]
+
+
+def test_win32_escape_session_ignores_ctrl_c_and_escape_sequences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Win32 检测器应忽略 Ctrl+C、方向键及 VT 序列，仅在独立 Esc 时返回 True。"""
+    from doudou.channels.cli_channel import _Win32EscapeSession
+
+    keys: list[str] = []
+    fake_msvcrt = SimpleNamespace(
+        kbhit=lambda: bool(keys),
+        getwch=lambda: keys.pop(0),
+    )
+    monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
+    monkeypatch.setattr("doudou.channels.cli_channel.time.sleep", lambda _s: None)
+
+    session = _Win32EscapeSession()
+
+    # Ctrl+C (\x03)、普通字符与扩展方向键 (\xe0 H) 都不得触发中断
+    keys[:] = ["\x03", "a", "\xe0", "H"]
+    assert session.poll_escape() is False
+    assert keys == []
+
+    # VT 转义序列（如 \x1b[A）排空后不得误触发
+    keys[:] = ["\x1b", "[", "A"]
+    assert session.poll_escape() is False
+    assert keys == []
+
+    # 独立 Esc 立即返回 True
+    keys[:] = ["\x1b"]
+    assert session.poll_escape() is True
+
+
+async def test_cli_channel_esc_interrupts_non_stream_turn(settings: Settings) -> None:
+    """关闭流式输出（--no-stream）时，运行中按 Esc 同样可中断当前轮并保留线程。"""
+    started = asyncio.Event()
+
+    async def slow_stream(_call_idx: int):  # type: ignore[no-untyped-def]
+        started.set()
+        await asyncio.sleep(10)
+        if False:  # pragma: no cover
+            yield None
+
+    bundle = build_agent(settings, model=_build_stream_model(slow_stream), extra_tools=())
+    console, buf = _make_tty_console()
+    channel = CliChannel(
+        AgentRunner(bundle),
+        stream=False,
+        console=console,
+        escape_poller=lambda: started.is_set(),
+    )
+
+    result = await channel.ask("非流式打断")
+
+    assert not result.ok
+    assert result.error == "运行已中断（Esc）"
+    assert "已按 Esc 中断本轮运行" in buf.getvalue()
+    assert channel._active_threads["local"]

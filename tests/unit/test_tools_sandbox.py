@@ -209,6 +209,40 @@ async def test_shell_exec_closes_stdin_so_stdin_reads_do_not_hang(
     assert "\n0" in output
 
 
+async def test_shell_exec_terminates_subprocess_on_cancellation(
+    settings_factory,  # type: ignore[no-untyped-def]
+    tmp_path: Path,
+) -> None:
+    """运行中被取消时，``shell_exec`` 必须终止后台子进程而不留下孤儿进程。"""
+    import asyncio
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    settings = settings_factory(
+        config_yaml=(
+            f'filesystem:\n  root_dir: "{workspace.as_posix()}"\n'
+            "tools:\n  shell:\n    enabled: true\n    timeout: 30\n"
+        )
+    )
+    tool = shell.build_tools(settings)[0]
+
+    started = asyncio.get_running_loop().time()
+    task = asyncio.create_task(
+        tool.ainvoke(
+            {
+                "command": f'"{sys.executable}" -c "import time; print(1, flush=True); time.sleep(30)"'
+            }
+        )
+    )
+    await asyncio.sleep(0.25)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    elapsed = asyncio.get_running_loop().time() - started
+    assert elapsed < 5.0
+
+
 @pytest.mark.parametrize(
     ("platform", "shell_name", "example", "foreign_example"),
     [

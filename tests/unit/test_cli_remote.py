@@ -307,3 +307,82 @@ async def test_remote_runner_raises_on_http_error(
         with pytest.raises(RemoteServerError, match="HTTP 500"):
             _ = [ev async for ev in runner.astream(RunRequest(text="hi", conversation_id="c"))]
         await asyncio.sleep(0)
+
+
+async def test_cli_channel_esc_interrupts_remote_sse_and_preserves_thread(
+    settings_factory: Callable[..., Settings], tmp_path: Path
+) -> None:
+    """远程模式下按 Esc 断开 SSE 后应记录首轮 start 下发的 thread_id 供下轮继续。"""
+    import io
+
+    from rich.console import Console
+
+    from doudou.channels.cli_channel import CliChannel
+
+    settings = _make_settings(settings_factory, tmp_path, "scripted:demo")
+    escape_ready = False
+    request_payloads: list[dict[str, Any]] = []
+
+    class SlowSseStream(httpx.AsyncByteStream):
+        async def __aiter__(self):  # type: ignore[no-untyped-def]
+            nonlocal escape_ready
+            yield b'event: start\ndata: {"thread_id": "t-remote-esc"}\n\n'
+            yield b'event: delta\ndata: {"text": "\xe5\x8d\x8a\xe6\x88\xaa"}\n\n'
+            escape_ready = True
+            await asyncio.sleep(10)
+
+        async def aclose(self) -> None:
+            return None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/health"):
+            return httpx.Response(200, json={"model": "demo", "tools": ["now"]})
+        if request.url.path == "/api/v1/threads/t-remote-esc":
+            return httpx.Response(
+                200,
+                json={"messages": [{"role": "human", "content": "第一问"}]},
+            )
+        payload = json.loads(request.content)
+        request_payloads.append(payload)
+        if payload["message"] == "第一问":
+            return httpx.Response(
+                200,
+                stream=SlowSseStream(),
+                headers={"content-type": "text/event-stream"},
+            )
+        body = (
+            'event: start\ndata: {"thread_id": "t-remote-esc"}\n\n'
+            'event: done\ndata: {"thread_id": "t-remote-esc", "text": "续聊完成", "steps": 1}\n\n'
+        )
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    buf = io.StringIO()
+    console = Console(file=buf, force_terminal=True, width=80, color_system="standard")
+
+    def poll() -> bool:
+        nonlocal escape_ready
+        if escape_ready:
+            escape_ready = False
+            return True
+        return False
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as client:
+        runner = RemoteAgentRunner(
+            settings,
+            base_url="http://mock/api/v1",
+            new_session=True,
+            client=client,
+        )
+        await runner.connect()
+        channel = CliChannel(runner, stream=True, console=console, escape_poller=poll)
+
+        interrupted = await channel.ask("第一问")
+        assert not interrupted.ok
+        assert interrupted.error == "运行已中断（Esc）"
+        assert channel._active_threads["local"] == "t-remote-esc"
+        assert "已按 Esc 中断本轮运行" in buf.getvalue()
+
+        resumed = await channel.ask("第二问")
+        assert resumed.ok
+        assert request_payloads[1]["thread_id"] == "t-remote-esc"
+        assert request_payloads[1]["new_thread"] is False

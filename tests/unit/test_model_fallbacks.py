@@ -195,3 +195,170 @@ async def test_openai_sdk_error_switches_to_backup_without_real_network() -> Non
         result = await agent.ainvoke([HumanMessage(content="hello")])
     assert result.ok and result.text == "backup answer"
     assert requested == ["primary", "backup"]
+
+
+async def test_openai_compatible_thinking_mode_round_trips_reasoning_content() -> None:
+    """OpenAI 兼容接口开启思考模式时，流式工具调用必须把 reasoning_content 原样回传第 2 步。"""
+    seen_payloads: list[dict[str, Any]] = []
+
+    @tool
+    async def echo(value: str) -> str:
+        """回传输入。"""
+        return value
+
+    annotate(echo, group="test", side_effects=False)
+
+    def sse(chunks: list[dict[str, Any]]) -> httpx.Response:
+        body = "".join(f"data: {json.dumps(item)}\n\n" for item in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_payloads.append(body)
+        if len(seen_payloads) == 1:
+            return sse(
+                [
+                    {
+                        "id": "c1",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "deepseek-flash",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "reasoning_content": "先"},
+                                "finish_reason": None,
+                            }
+                        ],
+                    },
+                    {
+                        "id": "c1",
+                        "object": "chat.completion.chunk",
+                        "created": 0,
+                        "model": "deepseek-flash",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {
+                                    "reasoning_content": "调用 echo",
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "call_r1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "echo",
+                                                "arguments": '{"value": "hi"}',
+                                            },
+                                        }
+                                    ],
+                                },
+                                "finish_reason": "tool_calls",
+                            }
+                        ],
+                    },
+                ]
+            )
+
+        assistant_msgs = [
+            m for m in body["messages"] if m.get("role") == "assistant" and m.get("tool_calls")
+        ]
+        if not assistant_msgs or assistant_msgs[-1].get("reasoning_content") != "先调用 echo":
+            return httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "message": "The `reasoning_content` in the thinking mode must be passed back to the API."
+                    }
+                },
+            )
+        return sse(
+            [
+                {
+                    "id": "c2",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "deepseek-flash",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "思考完成：hi"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                }
+            ]
+        )
+
+    config = ModelConfig(
+        primary="openai:deepseek-flash-official",
+        api_key="test-placeholder",
+        base_url="https://model.example/v1",
+        max_retries=0,
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        model = build_model(config, extra={"http_async_client": client})
+        agent = ReactAgent(model=model, tools=[echo])
+        result = await agent.ainvoke([HumanMessage(content="测思考模式")])
+
+    assert result.ok
+    assert result.text == "思考完成：hi"
+    assert len(seen_payloads) == 2
+    step2_assistant = [m for m in seen_payloads[1]["messages"] if m.get("role") == "assistant"][-1]
+    assert step2_assistant["reasoning_content"] == "先调用 echo"
+
+
+async def test_openai_compatible_non_stream_preserves_reasoning_content() -> None:
+    """非流式响应也应提取 reasoning_content 并在后续请求里正确回传。"""
+    seen_payloads: list[dict[str, Any]] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_payloads.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-nonstream",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "deepseek-flash",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "reasoning_content": "非流式推理过程",
+                            "tool_calls": [
+                                {
+                                    "id": "call_ns1",
+                                    "type": "function",
+                                    "function": {"name": "now", "arguments": "{}"},
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ],
+            },
+        )
+
+    config = ModelConfig(
+        primary="openai:deepseek-flash-official",
+        api_key="test-placeholder",
+        base_url="https://model.example/v1",
+        max_retries=0,
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        model = build_model(config, extra={"http_async_client": client})
+        first = await model.ainvoke([HumanMessage(content="step1")])
+        assert first.additional_kwargs.get("reasoning_content") == "非流式推理过程"
+        await model.ainvoke(
+            [
+                HumanMessage(content="step1"),
+                first,
+                ToolMessage(content="ok", tool_call_id="call_ns1"),
+            ]
+        )
+
+    assert seen_payloads[1]["messages"][1]["reasoning_content"] == "非流式推理过程"

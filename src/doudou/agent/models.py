@@ -7,6 +7,8 @@ from typing import Any, cast
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 
 from doudou.agent.testing import demo_model
 from doudou.config.providers import (
@@ -116,6 +118,8 @@ def build_model(
     from langchain.chat_models import init_chat_model
 
     try:
+        if resolved.provider == "openai":
+            return _build_openai_model(resolved.model, **kwargs)
         return cast("BaseChatModel", init_chat_model(resolved.raw, **kwargs))
     except ImportError as exc:
         provider = resolved.provider or "<无法推断>"
@@ -127,6 +131,83 @@ def build_model(
         hint = credential_hint(resolved)
         suffix = f"\n提示：{hint[1]}" if hint else ""
         raise ModelBuildError(f"构造模型 {resolved.raw!r} 失败：{exc}{suffix}") from exc
+
+
+def _build_openai_model(model_name: str, **kwargs: Any) -> BaseChatModel:
+    """构造支持保留 ``reasoning_content`` 的 OpenAI 兼容模型客户端。
+
+    标准 ``ChatOpenAI`` 会丢弃 DeepSeek/兼容网关在思考模式下返回的 ``reasoning_content``，
+    导致多步工具调用在第 2 步回传历史时被上游以 400 拒绝。这里在最小子类里补齐提取与回传。
+    """
+    from langchain_openai import ChatOpenAI
+
+    class _CompatibleChatOpenAI(ChatOpenAI):
+        """在 OpenAI Chat Completions 流式/非流式与请求序列化中透传 ``reasoning_content``。"""
+
+        def _convert_chunk_to_generation_chunk(
+            self,
+            chunk: dict[Any, Any],
+            default_chunk_class: type[Any],
+            base_generation_info: dict[str, Any] | None,
+        ) -> ChatGenerationChunk | None:
+            generation_chunk = super()._convert_chunk_to_generation_chunk(
+                chunk, default_chunk_class, base_generation_info
+            )
+            if generation_chunk is None or not isinstance(generation_chunk.message, AIMessageChunk):
+                return generation_chunk
+            choices = chunk.get("choices") or (chunk.get("chunk") or {}).get("choices") or []
+            if choices and isinstance(choices[0], dict):
+                delta = choices[0].get("delta") or {}
+                reasoning = delta.get("reasoning_content") if isinstance(delta, dict) else None
+                if isinstance(reasoning, str) and reasoning:
+                    generation_chunk.message.additional_kwargs["reasoning_content"] = reasoning
+            return generation_chunk
+
+        def _create_chat_result(
+            self,
+            response: Any,
+            generation_info: dict[str, Any] | None = None,
+        ) -> ChatResult:
+            result = super()._create_chat_result(response, generation_info)
+            response_dict = (
+                response if isinstance(response, dict) else response.model_dump(warnings=False)
+            )
+            choices = response_dict.get("choices") or []
+            for gen, choice in zip(result.generations, choices, strict=False):
+                if not isinstance(gen.message, AIMessage) or not isinstance(choice, dict):
+                    continue
+                raw_msg = choice.get("message") or {}
+                reasoning = raw_msg.get("reasoning_content") if isinstance(raw_msg, dict) else None
+                if isinstance(reasoning, str) and reasoning:
+                    gen.message.additional_kwargs["reasoning_content"] = reasoning
+            return result
+
+        def _get_request_payload(
+            self,
+            input_: Any,
+            *,
+            stop: list[str] | None = None,
+            **kwargs: Any,
+        ) -> dict[str, Any]:
+            messages = self._convert_input(input_).to_messages()
+            payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+            if self._use_responses_api(payload):
+                return payload
+            raw_messages = payload.get("messages")
+            if not isinstance(raw_messages, list):
+                return payload
+            for msg, out_dict in zip(messages, raw_messages, strict=False):
+                if (
+                    isinstance(msg, AIMessage)
+                    and isinstance(out_dict, dict)
+                    and out_dict.get("role") == "assistant"
+                ):
+                    reasoning = msg.additional_kwargs.get("reasoning_content")
+                    if isinstance(reasoning, str) and reasoning:
+                        out_dict["reasoning_content"] = reasoning
+            return payload
+
+    return cast("BaseChatModel", _CompatibleChatOpenAI(model=model_name, **kwargs))
 
 
 def _build_scripted(resolved: ModelSpec) -> BaseChatModel:

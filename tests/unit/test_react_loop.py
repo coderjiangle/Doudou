@@ -6,7 +6,7 @@ import asyncio
 import json
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 
 from doudou.agent.react import (
@@ -618,3 +618,31 @@ async def test_step_and_run_timing_breakdown_separates_llm_tools_and_approval() 
     assert step_ends[1].tool_elapsed is not None and step_ends[1].tool_elapsed < 0.05
     # 第 3 步无工具，tool_elapsed == 0.0
     assert step_ends[2].tool_elapsed == 0.0
+
+
+async def test_reasoning_content_preserved_across_multi_step_tool_calls() -> None:
+    """单轮多步工具调用期间，中间 AIMessage 必须保留 reasoning_content 供下一步使用。"""
+    seen_step2: list[BaseMessage] = []
+
+    def step2(messages: list[BaseMessage]) -> AIMessage:
+        seen_step2.extend(messages)
+        return AIMessage(content="结果是 3")
+
+    agent = make_agent(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "add", "args": {"a": 1, "b": 2}, "id": "c_r1", "type": "tool_call"}
+                ],
+                additional_kwargs={"reasoning_content": "先算 1+2"},
+            ),
+            step2,
+        ]
+    )
+
+    result = await agent.ainvoke([HumanMessage(content="1+2?")])
+
+    assert result.ok and result.text == "结果是 3"
+    ai_step1 = next(m for m in seen_step2 if isinstance(m, AIMessage) and m.tool_calls)
+    assert ai_step1.additional_kwargs.get("reasoning_content") == "先算 1+2"

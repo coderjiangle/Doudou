@@ -2,6 +2,13 @@
 
 按日期记录功能变更，版本号见 `src/doudou/version.py`。
 
+## 2026-12-03
+
+### 修复思考模式多步工具调用丢失 `reasoning_content` 的问题
+
+- 在 `agent/models.py` 为 `openai:` 模型提供兼容子类，提取并回传 OpenAI 兼容网关在思考模式下返回的 `reasoning_content`（覆盖流式与非流式响应）。
+- 在 `agent/react.py` 保留单轮内中间 `AIMessage` 的 `reasoning_content`，避免开启思考模式的模型在执行工具后第 2 步返回 HTTP `400`。
+
 ## 2026-12-01
 
 ### CLI 对话支持按 Esc 中断本轮生成

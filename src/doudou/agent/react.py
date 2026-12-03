@@ -79,6 +79,7 @@ class _ModelTurn:
     """累计一轮模型的输出。"""
 
     text: str = ""
+    reasoning_content: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     #: ``tool_call_id`` -> 参数解析失败原因。
     arg_errors: dict[str, str] = field(default_factory=dict)
@@ -179,7 +180,16 @@ class ReactAgent:
             if first_ttft is None and turn.ttft is not None:
                 first_ttft = turn.ttft
 
-            history.append(AIMessage(content=turn.text, tool_calls=list(turn.tool_calls)))
+            additional_kwargs = (
+                {"reasoning_content": turn.reasoning_content} if turn.reasoning_content else {}
+            )
+            history.append(
+                AIMessage(
+                    content=turn.text,
+                    tool_calls=list(turn.tool_calls),
+                    additional_kwargs=additional_kwargs,
+                )
+            )
             self._mirror(history, messages_out, 1)
 
             if not turn.tool_calls:
@@ -415,6 +425,7 @@ class ReactAgent:
                 )
                 continue
             turn.text = attempt.text
+            turn.reasoning_content = attempt.reasoning_content
             turn.tool_calls = attempt.tool_calls
             turn.arg_errors = attempt.arg_errors
             turn.usage = attempt.usage
@@ -467,6 +478,11 @@ class ReactAgent:
         )
 
         async for chunk in self._runnables[model_index].astream(history):
+            chunk_kwargs = getattr(chunk, "additional_kwargs", None) or {}
+            reasoning_piece = chunk_kwargs.get("reasoning_content")
+            if isinstance(reasoning_piece, str) and reasoning_piece:
+                turn.reasoning_content += reasoning_piece
+
             text = content_to_text(getattr(chunk, "content", None))
             if text:
                 if first_token_at is None:

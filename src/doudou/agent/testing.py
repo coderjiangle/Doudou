@@ -129,6 +129,7 @@ class ScriptedChatModel(BaseChatModel):
         ]
         return AIMessageChunk(
             content=message.content,
+            additional_kwargs=dict(message.additional_kwargs),
             tool_call_chunks=chunks,
             response_metadata=message.response_metadata,
             id=message.id,

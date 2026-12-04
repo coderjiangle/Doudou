@@ -21,12 +21,12 @@
 5. **探针**：liveness 用 `/api/v1/health`，readiness 用 `/api/v1/health/ready`；均不调用模型。
 6. **进程与副本数**：保持 **1 worker、1 副本**。历史与会话绑定可落库，但会话锁、消息总线、
    待确认请求在进程内。更换 Postgres 也不能解决跨进程协调问题；多副本需先实现分布式锁、
-   队列及确认路由。`server.workers` 只接受 `1`，`doudou serve` 显式把它传给 uvicorn。
+   队列及确认路由。`doudou serve` 固定以 1 worker 启动，不提供 worker 数配置。
 7. **超时**：Ingress/网关的读超时应 ≥ 流式接口所需时长，SSE 接口需关闭缓冲。
 
 生产入口使用 `make serve-prod` 或 `uv run doudou serve --host 0.0.0.0 --port 8000`。
-不要另用 `uvicorn --workers N` 启动多个进程。Docker / Compose / K8s 模板都按单进程部署，
-并关闭 `runtime.debug`。环境变量名统一对应配置路径，例如 `DOUDOU_RUNTIME_ENV`、
+不要另用 `uvicorn --workers N` 启动多个进程。Docker / Compose / K8s 模板都按单进程部署。
+环境变量名统一对应配置路径，例如 `DOUDOU_RUNTIME_ENV`、
 `DOUDOU_SERVER_HOST`、`DOUDOU_FILESYSTEM_ROOT_DIR`、`DOUDOU_STORAGE_DATABASE_URL`。
 
 Compose 默认使用持久卷 `/data/doudou.db`。启用 PostgreSQL 时，在 `.env` 设置

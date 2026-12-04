@@ -68,6 +68,17 @@ uv run doudou init --home /opt/doudou
 `DOUDOU_HOME` 可整体覆盖根目录；`doudou init --home` 生成的配置已经把路径写成该目录。
 当前目录存在 `.env` 时优先使用它，否则读取 `~/.doudou/.env`。
 
+### 1.3 已移除的无效配置
+
+以下配置已删除，请从已有 YAML 和对应环境变量中移除：
+
+- 顶层 `version`、`runtime.debug`、`server.workers`、`channels.cli.enabled`。
+- 整个 `observability.metrics` 段、`observability.cost.currency`。
+- `mcp.call_timeout`、`mcp.defaults.retries`、`mcp.servers[].retries`。
+
+旧 YAML 中保留这些字段会导致配置校验失败。指标继续收集，费用按 USD 计，服务固定使用 1 worker。
+MCP 工具超时使用 `mcp.defaults.timeout` 或单个 server 的 `timeout`。
+
 ## 2. 环境变量
 
 下表列出常用项；没有列出的字段按同一规则推导即可（`config show` 能看到完整路径）。
@@ -77,13 +88,11 @@ uv run doudou init --home /opt/doudou
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `DOUDOU_RUNTIME_ENV` | `local` | `local` / `dev` / `prod` |
-| `DOUDOU_RUNTIME_DEBUG` | `true` | 调试模式，prod 应关闭 |
 | `DOUDOU_RUNTIME_LOG_LEVEL` | `INFO` | 日志级别 |
 | `DOUDOU_RUNTIME_LOG_JSON` | `false` | 输出 JSON 日志（prod 建议 true） |
 | `DOUDOU_RUNTIME_TIMEZONE` | `Asia/Shanghai` | `now` 工具的默认时区，也是日志时间戳所用时区 |
 | `DOUDOU_SERVER_HOST` / `DOUDOU_SERVER_PORT` | `127.0.0.1` / `8000` | 监听地址 |
 | `DOUDOU_SERVER_BASE_PATH` | `/api/v1` | API 前缀 |
-| `DOUDOU_SERVER_WORKERS` | `1` | 当前仅支持 1；其它值会在配置校验时拒绝 |
 | `DOUDOU_HOME` | `~/.doudou` | 运行时根目录（config/data/workspace/skills） |
 | `DOUDOU_FILESYSTEM_ROOT_DIR` | `~/.doudou/workspace` | 工作区根目录 |
 | `DOUDOU_CONFIG_DIR` / `DOUDOU_CONFIG_FILE` | `~/.doudou/config` / `config.yaml` | 配置位置 |
@@ -201,7 +210,7 @@ DOUDOU_MODEL_API_KEY=<网关签发的 Key>
 
 ## 3. config.yaml 主要段落
 
-`version` / `runtime` / `server` / `model` / `agent` / `tools` / `filesystem` / `context` / `storage` / `mcp` / `channels` / `observability`
+`runtime` / `server` / `model` / `agent` / `tools` / `filesystem` / `context` / `storage` / `mcp` / `channels` / `observability`
 
 逐字段含义见 `config/config.example.yaml` 内注释。
 

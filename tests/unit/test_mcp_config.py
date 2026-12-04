@@ -169,11 +169,12 @@ def test_transport_name_mapping() -> None:
 def test_defaults_are_inherited_unless_set() -> None:
     """``mcp.defaults`` 只填没被显式写过的字段。"""
     config = make_config(
-        defaults={"timeout": 5, "read_only": True, "retries": 3},
+        defaults={"enabled": False, "timeout": 5, "read_only": True},
         servers=[
             {"name": "inherits", "transport": "stdio", "command": "x"},
             {
                 "name": "explicit",
+                "enabled": True,
                 "transport": "stdio",
                 "command": "y",
                 "timeout": 60,
@@ -183,9 +184,8 @@ def test_defaults_are_inherited_unless_set() -> None:
     )
 
     inherits, explicit = config.servers
-    assert (inherits.timeout, inherits.read_only, inherits.retries) == (5, True, 3)
-    assert (explicit.timeout, explicit.read_only) == (60, False)
-    assert explicit.retries == 3  # 没写的字段仍然继承
+    assert (inherits.enabled, inherits.timeout, inherits.read_only) == (False, 5, True)
+    assert (explicit.enabled, explicit.timeout, explicit.read_only) == (True, 60, False)
 
 
 # --------------------------------------------------------------------------- 组装清单

@@ -16,7 +16,6 @@ from doudou.config.loader import Settings, load_settings
 
 #: 测试用最小配置：声明一个 Skill 根目录、打开写入类工具的人工确认。
 MINIMAL_CONFIG = """\
-version: 1
 runtime:
   env: local
   log_level: WARNING

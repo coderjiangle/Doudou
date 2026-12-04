@@ -10,12 +10,10 @@
 
 # ============================================================================
 
-version: 1
 
 # ---------------------------------------------------------------- 运行环境
 runtime:
   env: local
-  debug: true
   log_level: INFO
   log_json: false              # prod 建议 true
   timezone: Asia/Shanghai      # now 工具的默认时区，也是**日志时间戳**所用时区
@@ -24,7 +22,6 @@ server:
   host: 127.0.0.1
   port: 8000
   base_path: /api/v1
-  workers: 1
 
 # ---------------------------------------------------------------- 模型
 #   OpenAI 兼容协议
@@ -246,12 +243,10 @@ mcp:
   enabled: true
   fail_fast: false
   tool_name_prefix: true
-  call_timeout: 60
   # 被各 server 继承；**server 里显式写过的值优先**。
   defaults:
     enabled: true
     timeout: 60
-    retries: 1
     read_only: false
   # server 清单直接写在这里。transport 决定必填字段：
   #   stdio  → command（+ args）
@@ -297,9 +292,6 @@ mcp:
 
 # ---------------------------------------------------------------- 通道
 channels:
-  cli:
-    enabled: true
-
   feishu:                      # WebSocket 长连接
     enabled: false
     base_url: https://open.feishu.cn
@@ -342,8 +334,6 @@ channels:
 # ---------------------------------------------------------------- 可观测性
 # 审计 / 成本 / 追踪（见 docs/observability.md）
 observability:
-  metrics:
-    enabled: true
   audit:
     enabled: true
     batch_size: 50             # 攒批写：1 = 逐条严格持久化（SQLite 下慢很多）

@@ -19,7 +19,6 @@ from doudou.config.schema import McpServerSpec
 DEMO_MCP_SERVER = Path(__file__).resolve().parents[1] / "fixtures" / "mcp" / "demo_server.py"
 
 CONFIG_TEMPLATE = """\
-version: 1
 runtime:
   env: local
   log_level: ERROR
@@ -398,7 +397,6 @@ async def test_chat_stream_pushes_approval_required_and_resumes_on_decide(
     (tmp_path / "ws").mkdir()
     settings = settings_factory(
         config_yaml=f"""\
-version: 1
 runtime:
   log_level: ERROR
 agent:

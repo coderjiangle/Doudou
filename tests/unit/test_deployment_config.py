@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 from dotenv.variables import parse_variables
-from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from doudou.cli.main import app
@@ -52,9 +50,7 @@ def test_deployment_variables_are_recognized_and_effective(template: str) -> Non
     _meta, overrides = build_overrides(values)
     config = AppConfig.model_validate(overrides)
     assert config.runtime.env == "prod"
-    assert config.runtime.debug is False
     assert config.server.host == "0.0.0.0"
-    assert config.server.workers == 1
     assert config.filesystem.root_dir == "/data"
     assert config.storage.database_url == "sqlite+aiosqlite:////data/doudou.db"
 
@@ -70,20 +66,6 @@ def test_compose_database_url_can_be_overridden() -> None:
     )
     _meta, overrides = build_overrides({"DOUDOU_STORAGE_DATABASE_URL": resolved})
     assert AppConfig.model_validate(overrides).storage.database_url == configured
-
-
-@pytest.mark.parametrize("value", [0, 2, 4])
-def test_multiple_workers_are_rejected(value: int) -> None:
-    with pytest.raises(ValidationError):
-        AppConfig.model_validate({"server": {"workers": value}})
-
-
-def test_worker_count_from_environment_is_validated(
-    settings_factory: Callable[..., Settings],
-) -> None:
-    assert settings_factory(env={"DOUDOU_SERVER_WORKERS": "1"}).app.server.workers == 1
-    with pytest.raises(ValidationError):
-        settings_factory(env={"DOUDOU_SERVER_WORKERS": "4"})
 
 
 def test_cli_explicitly_selects_one_worker(

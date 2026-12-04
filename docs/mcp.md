@@ -32,7 +32,6 @@ mcp:
   defaults:                   # 可被各 server 继承；显式写在 server 上的值优先
     enabled: true
     timeout: 60
-    retries: 1
     read_only: false
   servers:
     - name: filesystem            # 唯一名，会成为工具前缀（只允许字母数字下划线连字符）
@@ -110,7 +109,6 @@ MCP server 常常暴露几十个工具，全部交给模型会导致提示词膨
 | --- | --- | --- |
 | 总开关 | `mcp.enabled` | false 时完全不拉取 |
 | 单 server 失败 | `mcp.fail_fast` | false（默认）只告警并降级，true 则启动失败 |
-| 拉取重试 | `defaults.retries` / `servers[].retries` | 冷启动首次握手失败很常见 |
 | 调用超时 | `defaults.timeout` | 同时用作工具的超时（经注解传给 Agent） |
 | 检视 | `GET /api/v1/mcp` | 每个 server 的状态、工具、被过滤项、耗时 |
 | 刷新 | `POST /api/v1/mcp/refresh` | 重新拉取，**无需重启** |

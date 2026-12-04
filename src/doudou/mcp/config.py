@@ -138,7 +138,7 @@ def build_manifest(payload: dict[str, Any]) -> McpManifest:
 
     defaults = manifest.defaults
     for spec in manifest.servers:
-        for field_name in ("enabled", "timeout", "retries", "read_only"):
+        for field_name in ("enabled", "timeout", "read_only"):
             if field_name not in spec.model_fields_set:
                 setattr(spec, field_name, getattr(defaults, field_name))
     return manifest

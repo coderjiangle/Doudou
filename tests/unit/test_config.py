@@ -111,6 +111,26 @@ def test_unknown_yaml_key_is_rejected(settings_factory) -> None:  # type: ignore
 
 
 @pytest.mark.parametrize(
+    "payload",
+    [
+        {"version": 1},
+        {"runtime": {"debug": True}},
+        {"server": {"workers": 1}},
+        {"channels": {"cli": {"enabled": False}}},
+        {"observability": {"metrics": {"enabled": False}}},
+        {"observability": {"cost": {"currency": "USD"}}},
+        {"mcp": {"call_timeout": 60}},
+        {"mcp": {"defaults": {"retries": 1}}},
+        {"mcp": {"servers": [{"name": "s", "command": "python", "retries": 1}]}},
+    ],
+)
+def test_removed_config_fields_are_rejected(payload: dict[str, object]) -> None:
+    """删除的配置不留兼容入口，避免继续接受没有实际作用的设置。"""
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        AppConfig.model_validate(payload)
+
+
+@pytest.mark.parametrize(
     "config_yaml",
     [
         "channels:\n  webhook:\n    enabled: false\n",
@@ -341,7 +361,7 @@ def test_env_names_follow_config_paths() -> None:
 def test_app_config_defaults_are_complete() -> None:
     """AppConfig 的所有段落都有默认值，保证无配置文件也能构建。"""
     config = AppConfig()
-    assert config.channels.cli.enabled is True
+    assert config.channels.cli.show_reasoning is True
     assert config.mcp.enabled is True
     assert config.storage.history == "database"
     assert config.filesystem.root_dir == home_path("workspace")

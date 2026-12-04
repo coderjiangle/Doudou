@@ -1081,7 +1081,8 @@ def serve(
         host=resolved_host,
         port=resolved_port,
         reload=reload,
-        workers=server.workers,
+        # 会话锁、消息总线和待确认请求在进程内，不能由 WEB_CONCURRENCY 改成多进程。
+        workers=1,
         log_config=None,
         access_log=False,
     )

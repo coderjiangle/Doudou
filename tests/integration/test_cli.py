@@ -20,7 +20,6 @@ from tests.unit.test_image_input import PNG_BYTES, PNG_URL
 runner = CliRunner()
 
 CONFIG = """\
-version: 1
 runtime:
   log_level: ERROR
   timezone: Asia/Shanghai
@@ -113,7 +112,6 @@ def test_chat_ephemeral_serve_starts_replies_and_stops_on_exit(
     db_path = (home / "data" / "doudou.db").as_posix()
     (cfg / "config.yaml").write_text(
         f"""\
-version: 1
 runtime:
   log_level: ERROR
   timezone: Asia/Shanghai
@@ -186,7 +184,6 @@ def test_threads_command_lists_and_resumes_selected_session(
     db_path = (home / "data" / "doudou.db").as_posix()
     (cfg / "config.yaml").write_text(
         f"""\
-version: 1
 runtime:
   log_level: ERROR
   timezone: Asia/Shanghai
@@ -282,7 +279,6 @@ def test_threads_command_uses_inline_picker_on_tty(
     db_path = (home / "data" / "doudou.db").as_posix()
     (cfg / "config.yaml").write_text(
         f"""\
-version: 1
 runtime:
   log_level: ERROR
   timezone: Asia/Shanghai

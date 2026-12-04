@@ -60,7 +60,6 @@ def _make_settings(
     interrupt_block = "  interrupt_on:\n    now: true\n" if interrupt_now else ""
     return settings_factory(
         config_yaml=f"""\
-version: 1
 runtime:
   log_level: ERROR
 agent:

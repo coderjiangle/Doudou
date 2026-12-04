@@ -6,8 +6,6 @@ kind: ConfigMap
 metadata:
   name: doudou-config
 data:
-  DOUDOU_RUNTIME_DEBUG: "false"
-  DOUDOU_SERVER_WORKERS: "1"
   DOUDOU_RUNTIME_LOG_LEVEL: "INFO"
   DOUDOU_MCP_ENABLED: "true"
   DOUDOU_CHANNELS_FEISHU_ENABLED: "true"

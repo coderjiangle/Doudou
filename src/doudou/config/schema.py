@@ -28,7 +28,6 @@ class _Section(BaseModel):
 
 class RuntimeConfig(_Section):
     env: Literal["local", "dev", "prod"] = "local"
-    debug: bool = True
     log_level: str = "INFO"
     log_json: bool = False
     timezone: str = "Asia/Shanghai"
@@ -38,8 +37,6 @@ class ServerConfig(_Section):
     host: str = "127.0.0.1"
     port: int = 8000
     base_path: str = "/api/v1"
-    #: 会话锁、消息队列和待确认请求在进程内，目前只支持单进程。
-    workers: int = Field(default=1, ge=1, le=1)
     cors_origins: list[str] = Field(default_factory=list)
 
 
@@ -362,8 +359,6 @@ class McpServerSpec(_Section):
 
     #: 拉取工具与调用工具的超时（秒）。
     timeout: float = 60.0
-    #: 拉取失败时的重试次数（``mcp.defaults`` 可统一设置）。
-    retries: int = 0
 
     @model_validator(mode="after")
     def _check(self) -> McpServerSpec:
@@ -416,7 +411,6 @@ class McpDefaults(_Section):
 
     enabled: bool = True
     timeout: float = 60.0
-    retries: int = 0
     read_only: bool = False
 
 
@@ -428,7 +422,6 @@ class McpConfig(_Section):
     fail_fast: bool = False
     #: 是否给 MCP 工具名加 ``<server>__`` 前缀。
     tool_name_prefix: bool = True
-    call_timeout: float = 60.0
     defaults: McpDefaults = Field(default_factory=McpDefaults)
     servers: list[McpServerSpec] = Field(default_factory=list)
 
@@ -442,7 +435,7 @@ class McpConfig(_Section):
         # defaults 只填「没被显式写过」的字段（靠 model_fields_set 判断），
         # 因此「全局默认 60s，某个 server 单独写 5s」符合直觉。
         for server in self.servers:
-            for field_name in ("enabled", "timeout", "retries", "read_only"):
+            for field_name in ("enabled", "timeout", "read_only"):
                 if field_name not in server.model_fields_set:
                     setattr(server, field_name, getattr(self.defaults, field_name))
         return self
@@ -452,7 +445,6 @@ class McpConfig(_Section):
 
 
 class CliChannelConfig(_Section):
-    enabled: bool = True
     #: 流式输出时单独展示模型返回的思考内容；不控制模型是否思考。
     show_reasoning: bool = True
     #: 是否用 rich Markdown 渲染终端回复（非 TTY、--quiet 或 --raw 时自动回退纯文本）。
@@ -537,10 +529,6 @@ class ChannelsConfig(_Section):
 # --------------------------------------------------------------------------- observability
 
 
-class MetricsConfig(_Section):
-    enabled: bool = True
-
-
 class AuditConfig(_Section):
     """审计：每次工具调用都留一条痕。"""
 
@@ -562,7 +550,6 @@ class CostConfig(_Section):
     """成本核算：按会话/按天累计，超预算只告警。"""
 
     enabled: bool = True
-    currency: str = "USD"
     #: 每日预算；``0`` 表示不设。超了只告警（见 docs/observability.md）。
     daily_budget: float = 0.0
     #: 模型 → 每 100 万 token 的价格。键可以是 ``provider:model`` 或模型短名，
@@ -592,7 +579,6 @@ class TracesConfig(_Section):
 
 
 class ObservabilityConfig(_Section):
-    metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     audit: AuditConfig = Field(default_factory=AuditConfig)
     cost: CostConfig = Field(default_factory=CostConfig)
     traces: TracesConfig = Field(default_factory=TracesConfig)
@@ -627,7 +613,6 @@ class SchedulerConfig(_Section):
 class AppConfig(_Section):
     """``config/config.yaml`` 的根结构。"""
 
-    version: int = 1
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     model: ModelConfig = Field(default_factory=ModelConfig)
@@ -655,7 +640,6 @@ __all__ = [
     "FilesystemConfig",
     "HttpToolConfig",
     "McpConfig",
-    "MetricsConfig",
     "ModelConfig",
     "ObservabilityConfig",
     "PermissionRule",

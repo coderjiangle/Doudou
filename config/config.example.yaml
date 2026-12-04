@@ -264,6 +264,7 @@ mcp:
 channels:
   cli:
     enabled: true
+    show_reasoning: true     # 流式展示模型返回的思考内容；不控制模型是否思考
     render_markdown: true    # 终端以 Markdown 渲染回复（非 TTY / --raw 自动回退纯文本）
 
   feishu:

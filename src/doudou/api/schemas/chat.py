@@ -28,6 +28,10 @@ class ChatRequest(BaseModel):
     )
     channel: str = Field(default="api", description="来源渠道标记，仅用于记录与日志。")
     new_thread: bool = Field(default=False, description="为 True 时强制开启新会话。")
+    show_reasoning: bool = Field(
+        default=False,
+        description="仅 /chat/stream：推送独立的 reasoning_delta 事件，不影响最终答复正文。",
+    )
 
     @model_validator(mode="after")
     def require_content(self) -> ChatRequest:
@@ -71,6 +75,13 @@ class StreamTextDelta(BaseModel):
     """``event: delta`` —— 增量文本。"""
 
     text: str
+
+
+class StreamReasoningDelta(BaseModel):
+    """``event: reasoning_delta`` —— 模型返回的增量思考内容。"""
+
+    text: str
+    step: int
 
 
 class StreamToolCall(BaseModel):
@@ -130,6 +141,7 @@ __all__ = [
     "StreamApprovalRequired",
     "StreamDone",
     "StreamError",
+    "StreamReasoningDelta",
     "StreamStart",
     "StreamTextDelta",
     "StreamToolCall",

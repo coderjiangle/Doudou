@@ -27,7 +27,7 @@ from doudou.api.schemas import (
     StreamToolCall,
     StreamToolResult,
 )
-from doudou.api.schemas.chat import MessageOutLite
+from doudou.api.schemas.chat import MessageOutLite, StreamReasoningDelta
 from doudou.gateway.schema import RunRequest
 from doudou.observability.logging import get_logger
 from doudou.observability.metrics import get_metrics
@@ -46,7 +46,7 @@ _STREAM_CLEANUP_TIMEOUT_SECONDS = 3.0
 MAX_STREAM_RESULT_CHARS = 8000
 
 
-def _to_request(payload: ChatRequest) -> RunRequest:
+def _to_request(payload: ChatRequest, *, stream: bool = False) -> RunRequest:
     """把 HTTP 请求转成内部 ``RunRequest``。
 
     会话归属的三种写法：
@@ -70,6 +70,7 @@ def _to_request(payload: ChatRequest) -> RunRequest:
         thread_id=payload.thread_id,
         new_thread=new_thread,
         images=tuple(payload.images),
+        show_reasoning=stream and payload.show_reasoning,
     )
 
 
@@ -80,6 +81,10 @@ def map_event(event: RunEvent, thread_id: str) -> tuple[str, dict[str, Any]] | N
     """
     if event.type == "text_delta":
         return "delta", StreamTextDelta(text=event.text).model_dump()
+    if event.type == "reasoning_delta":
+        return "reasoning_delta", StreamReasoningDelta(
+            text=event.text, step=event.step
+        ).model_dump()
     if event.type == "tool_call":
         return "tool_call", StreamToolCall(
             name=event.tool_name or "",
@@ -153,10 +158,10 @@ async def chat_stream(
 
     事件序列::
 
-        start → (delta | tool_call | approval_required | tool_result)* → done
+        start → (reasoning_delta | delta | tool_call | approval_required | tool_result)* → done
                                                                      \\→ error（异常终止时）
     """
-    request = _to_request(payload)
+    request = _to_request(payload, stream=True)
     # 先解析 thread，保证客户端在第一个事件里就拿到会话 id。
     thread_id = await runner.resolve_thread(request)
     broker = state.broker

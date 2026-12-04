@@ -247,6 +247,7 @@ class AgentRunner:
                     [*history, user_message],
                     thread_id=resolved_thread,
                     messages_out=produced,
+                    emit_reasoning=request.show_reasoning,
                 ):
                     await notify_event(self.observers, context, event)
                     if event.type == "step_end":

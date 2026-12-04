@@ -14,6 +14,7 @@ from typing import Any, Literal
 #: - ``run_start``    一次运行开始
 #: - ``step_start``   进入新一轮「推理」
 #: - ``text_delta``   模型输出的增量文本
+#: - ``reasoning_delta`` 模型返回的增量思考内容，与答复正文分离
 #: - ``tool_call``    即将执行某个工具
 #: - ``approval``     该工具需要人工确认，这是确认结果（同意 / 拒绝）
 #: - ``tool_result``  工具执行结束（成功或失败）
@@ -24,6 +25,7 @@ EventType = Literal[
     "run_start",
     "step_start",
     "text_delta",
+    "reasoning_delta",
     "tool_call",
     "approval",
     "tool_result",
@@ -41,7 +43,7 @@ class RunEvent:
     """
 
     type: EventType
-    #: 文本载荷：``text_delta`` 为增量，``run_end`` 为完整答复，``error`` 为错误信息。
+    #: 文本载荷：``text_delta`` / ``reasoning_delta`` 为增量，``run_end`` 为完整答复。
     text: str = ""
     #: 第几步（从 1 开始）；``run_start`` 为 0。
     step: int = 0
@@ -78,6 +80,10 @@ class RunEvent:
     @classmethod
     def text_delta(cls, text: str, *, step: int, thread_id: str | None = None) -> RunEvent:
         return cls(type="text_delta", text=text, step=step, thread_id=thread_id)
+
+    @classmethod
+    def reasoning_delta(cls, text: str, *, step: int, thread_id: str | None = None) -> RunEvent:
+        return cls(type="reasoning_delta", text=text, step=step, thread_id=thread_id)
 
     @classmethod
     def tool_call(

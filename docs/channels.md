@@ -229,6 +229,7 @@ channels:
 | `/threads` | 打开行内可搜索历史会话选择器，方向键选择并继续对话（Enter 确认、Esc / Ctrl+C 取消） |
 | `/image [路径]` | 附加本地图片到下一轮消息；不带路径时查看待发送图片，`/image clear` 清空 |
 | `/tools` | 列出已装载的工具（含「需确认」标记） |
+| `/reasoning [on\|off]` | 开关思考展示；不带参数时切换当前状态 |
 | `/help` | 显示帮助 |
 | `/exit` / `/quit` | 退出 |
 
@@ -242,6 +243,44 @@ channels:
 单轮场景用 `uv run doudou ask "问题"`，可加 `-i/--image` 附加本地图片；
 `--quiet` 只输出最终答复（便于脚本调用），
 `--no-stream` 关闭流式，`--no-confirm` 关闭工具执行前的人工确认，`--raw` 关闭终端 Markdown 渲染（默认在交互式终端自动启用富文本渲染，非 TTY 或重定向时自动回退纯文本；也可在配置 `channels.cli.render_markdown` 控制）。
+
+流式模式默认以淡色的「思考：」段实时展示模型返回的 `reasoning_content`，随后单独显示正文。
+本地与远程 CLI 均支持；模型没有返回该字段时正常显示答复。`--quiet` 和 `--no-stream`
+不展示思考内容。可在配置中关闭，也可设置环境变量
+`DOUDOU_CHANNELS_CLI_SHOW_REASONING=false`：
+
+```yaml
+channels:
+  cli:
+    show_reasoning: false
+```
+
+这个开关只控制展示，不改变模型的思考深度，也不影响工具调用历史中的推理回传。
+对话中可用 `/reasoning on` 开启、`/reasoning off` 关闭，或直接输入 `/reasoning` 切换。
+命令仅对当前 CLI 进程生效，本地与远程模式均支持；重启后恢复配置中的初始值。
+思考内容不写入数据库历史或运行轨迹；TTFT 仍以首个正文或工具调用片段计时。
+如果已经展示的思考内容所在请求中途失败，将直接报告错误，避免混入备用模型的另一套推理；
+关闭展示且尚未输出正文时，仍可切换备用模型。
+
+HTTP 客户端可在 `POST /api/v1/chat/stream` 中传入 `show_reasoning: true`（默认关闭）：
+
+```json
+{"message": "计算一下 173 + 289", "show_reasoning": true}
+```
+
+服务端通过独立 SSE 事件推送思考增量，`step` 标识当前 ReAct 步骤：
+
+```text
+event: reasoning_delta
+data: {"text": "先计算两个数之和。", "step": 1}
+```
+
+`delta` 事件仍只包含答复正文，`done.text` 仍是最终答复。
+非流式 `POST /api/v1/chat` 不返回思考内容。
+
+内置 Web 聊天页默认开启「显示思考过程」，可在右上角「设置」中关闭；偏好保存在当前浏览器。
+思考内容在回复上方实时展开，答复完成后自动收起，可点击「思考过程」重新展开。
+页面刷新或重新加载历史会话后不回放思考内容。
 
 ## 4. 新增通道步骤
 

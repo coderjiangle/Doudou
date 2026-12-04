@@ -23,6 +23,8 @@ class RunRequest:
     new_thread: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
     images: tuple[ImageInput, ...] = ()
+    #: 仅在客户端准备展示时发出思考增量，避免隐藏内容影响备用模型切换。
+    show_reasoning: bool = False
 
     @classmethod
     def from_inbound(cls, message: InboundMessage, **extra: Any) -> RunRequest:

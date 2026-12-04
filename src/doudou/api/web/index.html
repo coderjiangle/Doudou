@@ -120,6 +120,8 @@
     box-shadow: 0 8px 18px -10px rgba(13, 148, 136, 0.8);
   }
   .settings .hint { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; }
+  .settings .toggle { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 8px; }
+  .settings input[type="checkbox"] { accent-color: var(--brand); }
 
   /* ---------------------------------------------------------------- 主体 */
   main { flex: 1; display: flex; min-height: 0; }
@@ -314,6 +316,22 @@
     box-shadow: 0 12px 26px -16px rgba(13, 148, 136, 0.75);
   }
   .msg.error .bubble { border-color: #fecaca; background: #fef2f2; color: var(--danger); }
+
+  .reasoning-fold {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.72);
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .reasoning-fold > summary { cursor: pointer; padding: 7px 11px; user-select: none; }
+  .reasoning-content {
+    padding: 0 11px 10px;
+    max-height: 240px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 
   /* 工具调用：折叠成一行放在助手回复上方；展开才看 chips 与各工具结果 */
   .tool-fold {
@@ -643,6 +661,7 @@
     <input id="token" type="password" placeholder="DOUDOU_API_TOKEN，未开启鉴权可留空">
   </label>
   <button id="saveSettings" type="button">保存并重连</button>
+  <label class="toggle"><input id="showReasoning" type="checkbox" checked>显示思考过程</label>
   <p class="hint">跨域访问时，需要在服务端 <code>server.cors_origins</code> 里放行本页面的来源。</p>
 </div>
 
@@ -685,6 +704,7 @@
 
   const LS_BASE = "doudou.baseUrl";
   const LS_TOKEN = "doudou.token";
+  const LS_REASONING = "doudou.showReasoning";
   // 服务端渲染时替换成实际的 server.base_path。
   const BASE_PATH = "__DOUDOU_BASE_PATH__";
   const SUGGESTIONS = ["现在几点了？", "帮我把今天的待办整理一下", "列一下工作区里的文件"];
@@ -1424,6 +1444,30 @@
     const assistant = appendBubble("assistant", "");
     assistant.bubble.append(typingNode());
 
+    let reasoningFold = null;
+    let reasoningText = null;
+    let reasoningStep = null;
+    const appendReasoning = ({ text, step }) => {
+      if (!text) return;
+      if (!reasoningFold) {
+        reasoningFold = document.createElement("details");
+        reasoningFold.className = "reasoning-fold";
+        reasoningFold.open = true;
+        const label = document.createElement("summary");
+        label.textContent = "思考过程";
+        const content = document.createElement("div");
+        content.className = "reasoning-content";
+        // 使用纯文本节点流式追加，避免将模型内容解释成 HTML。
+        reasoningText = document.createTextNode("");
+        content.append(reasoningText);
+        reasoningFold.append(label, content);
+        assistant.body.insertBefore(reasoningFold, assistant.bubble);
+      }
+      if (reasoningStep !== null && reasoningStep !== step) reasoningText.appendData("\n\n");
+      reasoningStep = step;
+      reasoningText.appendData(text);
+    };
+
     // 工具调用折叠块：**懒创建**（没调工具就不占位置），始终在回复上方、收起只占一行
     let toolFold = null;
     let toolList = null;
@@ -1477,7 +1521,10 @@
       const response = await request("/chat/stream", {
         method: "POST",
         headers: authHeaders(true),
-        body: JSON.stringify({ message, images, thread_id: state.threadId || undefined }),
+        body: JSON.stringify({
+          message, images, thread_id: state.threadId || undefined,
+          show_reasoning: el("showReasoning").checked,
+        }),
         signal: state.controller.signal,
       });
 
@@ -1486,6 +1533,8 @@
           state.threadId = payload.thread_id;
           setUrlThread(state.threadId);
           renderActive();
+        } else if (event === "reasoning_delta") {
+          appendReasoning(payload);
         } else if (event === "delta") {
           answer += payload.text || "";
           sawText = true;
@@ -1525,6 +1574,7 @@
       } else if (answer) {
         assistant.bubble.classList.add("md");
         assistant.bubble.innerHTML = renderMarkdown(answer);
+        if (reasoningFold) reasoningFold.open = false;
       } else if (toolFold) {
         // 只有工具调用没有最终回复：留折叠块，去掉空气泡
         assistant.bubble.remove();
@@ -1616,6 +1666,7 @@
   el("saveSettings").addEventListener("click", () => {
     localStorage.setItem(LS_BASE, el("baseUrl").value.trim());
     localStorage.setItem(LS_TOKEN, el("token").value.trim());
+    localStorage.setItem(LS_REASONING, String(el("showReasoning").checked));
     el("settings").classList.add("hidden");
     refreshHealth();
     refreshThreads();
@@ -1625,6 +1676,7 @@
   // 启动
   el("baseUrl").value = localStorage.getItem(LS_BASE) || "";
   el("token").value = localStorage.getItem(LS_TOKEN) || "";
+  el("showReasoning").checked = localStorage.getItem(LS_REASONING) !== "false";
   const initialThread = new URLSearchParams(location.search).get("thread");
   if (initialThread) {
     openThread(initialThread);

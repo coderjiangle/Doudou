@@ -341,7 +341,7 @@ uv run doudou serve --port 9000 --reload
 | 接口 | 说明 |
 | --- | --- |
 | `POST /api/v1/chat` | 单轮对话，一次返回完整答复 |
-| `POST /api/v1/chat/stream` | SSE 流式：`start → (delta\|tool_call\|tool_result)* → done` |
+| `POST /api/v1/chat/stream` | SSE 流式：`start → (reasoning_delta\|delta\|tool_call\|tool_result)* → done`；`show_reasoning: true` 开启思考增量 |
 | `GET /api/v1/threads` / `GET /api/v1/threads/{id}` | 会话列表 / 会话详情（含完整历史） |
 | `GET /api/v1/threads/{id}/context` | 上下文占用、预算与压缩明细（排查用） |
 | `DELETE /api/v1/threads/{id}` | 删除会话（连同其审计 / 用量 / 轨迹 / 确认与渠道绑定） |
@@ -359,6 +359,7 @@ uv run doudou serve --port 9000 --reload
 > 当前模型与工具数，回复走 `/chat/stream` 流式输出并按 Markdown 渲染（标题、列表、表格、
 > 代码块）；工具调用显示成 chips，结果默认折叠。需要确认的工具（写文件、`shell_exec`）
 > 会在输入框上方弹出「同意 / 拒绝」卡片。`?thread=<id>` 可以直接打开某个会话。
+> 模型返回的思考内容会在回复上方实时显示，答复完成后折叠；可在「设置 → 显示思考过程」关闭。
 > 右上角「统计」进入内置统计页 `http://127.0.0.1:8000/stats`：运行量与成功率、token/费用趋势、
 > 工具调用分布、人工确认比例，点开单次运行可逐步回放（推理文本 + 工具调用）。
 > 开启 `DOUDOU_API_TOKEN` 后，点右上角「设置」填入令牌即可；页面不依赖任何外部 CDN。

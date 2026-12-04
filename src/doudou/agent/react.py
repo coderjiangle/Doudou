@@ -138,6 +138,7 @@ class ReactAgent:
         *,
         thread_id: str | None = None,
         messages_out: list[BaseMessage] | None = None,
+        emit_reasoning: bool = False,
     ) -> AsyncIterator[RunEvent]:
         """执行 ReAct 循环，流式产出事件。
 
@@ -147,9 +148,10 @@ class ReactAgent:
             thread_id: 会话标识，仅用于事件标注。
             messages_out: 传入一个列表即可获得本轮新增的消息
                 （``AIMessage`` / ``ToolMessage``），用于维护多轮历史。
+            emit_reasoning: 实时发出模型返回的思考增量；关闭时仍保留并回传推理内容。
 
         Yields:
-            RunEvent: 依次为 ``run_start`` → (``step_start`` → ``text_delta``* →
+            RunEvent: 依次为 ``run_start`` → (``step_start`` → 思考/正文增量 →
             ``tool_call``* → ``tool_result``* → ``step_end``)+ → ``run_end``（或 ``error``）。
         """
         history, has_summary = _prepend_system_prompt(messages, self.system_prompt)
@@ -172,7 +174,9 @@ class ReactAgent:
             yield RunEvent.step_start(step, thread_id=thread_id)
 
             turn = _ModelTurn()
-            async for event in self._reason(history, step=step, thread_id=thread_id, turn=turn):
+            async for event in self._reason(
+                history, step=step, thread_id=thread_id, turn=turn, emit_reasoning=emit_reasoning
+            ):
                 yield event
             _merge_usage(usage, turn.usage)
             if turn.llm_elapsed is not None:
@@ -393,8 +397,9 @@ class ReactAgent:
         step: int,
         thread_id: str | None,
         turn: _ModelTurn,
+        emit_reasoning: bool,
     ) -> AsyncIterator[RunEvent]:
-        """按配置顺序尝试模型；已经输出文本的请求不能透明重放。"""
+        """按配置顺序尝试模型；已经输出正文或思考内容的请求不能透明重放。"""
         reason_started = perf_counter()
         for index in range(len(self._runnables)):
             attempt = _ModelTurn()
@@ -407,12 +412,13 @@ class ReactAgent:
                     turn=attempt,
                     model_index=index,
                     started_at=reason_started,
+                    emit_reasoning=emit_reasoning,
                 ):
                     emitted = True
                     yield event
             except Exception as exc:
                 # 工具尚未执行，未对外输出的残片可丢弃；已输出则抛出原错误，
-                # 避免用户收到主模型半句 + 备用模型完整答案的混合内容。
+                # 正文与已展示的思考均属于输出，避免混入备用模型的另一套内容。
                 if emitted or index == len(self._runnables) - 1:
                     raise
                 logger.warning(
@@ -451,6 +457,7 @@ class ReactAgent:
         turn: _ModelTurn,
         model_index: int,
         started_at: float,
+        emit_reasoning: bool,
     ) -> AsyncIterator[RunEvent]:
         """跑一轮模型，把文本与工具调用累积进 ``turn``。"""
         pending: dict[int, dict[str, Any]] = {}
@@ -482,6 +489,8 @@ class ReactAgent:
             reasoning_piece = chunk_kwargs.get("reasoning_content")
             if isinstance(reasoning_piece, str) and reasoning_piece:
                 turn.reasoning_content += reasoning_piece
+                if emit_reasoning:
+                    yield RunEvent.reasoning_delta(reasoning_piece, step=step, thread_id=thread_id)
 
             text = content_to_text(getattr(chunk, "content", None))
             if text:

@@ -60,6 +60,7 @@ _COMMANDS: tuple[_CommandSpec, ...] = (
         "不带路径时查看待发送图片，/image clear 清空",
     ),
     _CommandSpec("/tools", "/tools", "列出已装载的工具"),
+    _CommandSpec("/reasoning", "/reasoning [on|off]", "开关思考展示；不带参数时切换"),
     _CommandSpec("/help", "/help", "显示本帮助"),
     _CommandSpec("/exit", "/exit", "退出"),
     _CommandSpec("/quit", "/quit", "退出（同 /exit）"),
@@ -83,6 +84,7 @@ class _RenderState:
     """渲染过程中的临时状态。"""
 
     text_started: bool = False
+    reasoning_started: bool = False
     buffer: str = ""
     live: Live | None = None
     status: Status | None = None
@@ -92,6 +94,7 @@ class _RenderState:
 
     def reset(self) -> None:
         self.text_started = False
+        self.reasoning_started = False
         self.buffer = ""
         self.live = None
         self.status = None
@@ -382,6 +385,7 @@ class CliChannel:
         echo_text: bool = True,
         console: Console | None = None,
         show_tool_calls: bool = True,
+        show_reasoning: bool = True,
         max_tool_result_chars: int = MAX_TOOL_RESULT_CHARS,
         render_markdown: bool = True,
         escape_poller: Callable[[], bool] | None = None,
@@ -393,6 +397,7 @@ class CliChannel:
         self.echo_text = echo_text
         self.console = console or Console()
         self.show_tool_calls = show_tool_calls
+        self.show_reasoning = show_reasoning
         self.max_tool_result_chars = max_tool_result_chars
         self.render_markdown = render_markdown
         self._escape_poller = escape_poller
@@ -451,6 +456,7 @@ class CliChannel:
             channel=self.name,
             thread_id=self._active_threads.get(conversation_id),
             images=tuple(images),
+            show_reasoning=self.stream and self.echo_text and self.show_reasoning,
         )
         captured_events: list[RunEvent] = []
         resolved_thread_ref: list[str] = []
@@ -670,6 +676,7 @@ class CliChannel:
                     await aclose()
             # 确保异常或中断退出时也会停掉 Status 与 Live，并在中断时刷出已流出的半截正文。
             self._stop_thinking()
+            self._finish_reasoning()
             if cancelled and self._should_render_markdown():
                 self._flush_markdown()
             else:
@@ -696,7 +703,12 @@ class CliChannel:
         """在交互终端等待模型响应期间展示轻量等待状态，收到任何实际输出前停掉。"""
         if not (self.echo_text and self.console.is_terminal):
             return
-        if self._state.live is not None or self._state.text_started or self._state.buffer:
+        if (
+            self._state.live is not None
+            or self._state.text_started
+            or self._state.reasoning_started
+            or self._state.buffer
+        ):
             return
         if self._state.status is None:
             status = self.console.status(f"[dim]{label}[/dim]", spinner="dots")
@@ -711,6 +723,12 @@ class CliChannel:
                 self._state.status.stop()
             finally:
                 self._state.status = None
+
+    def _finish_reasoning(self) -> None:
+        """收口思考段，避免后续正文、工具输出或中断提示接在同一行。"""
+        if self._state.reasoning_started:
+            self.console.print()
+            self._state.reasoning_started = False
 
     def _stop_live(self) -> None:
         if self._state.live is not None:
@@ -761,10 +779,22 @@ class CliChannel:
             self._state.last_refresh = now
 
     def _render(self, event: RunEvent) -> None:
+        if event.type == "reasoning_delta":
+            if not self.echo_text or not self.show_reasoning or not event.text:
+                return
+            self._stop_thinking()
+            if not self._state.reasoning_started:
+                self._break_line()
+                self.console.print("思考：", style="dim")
+                self._state.reasoning_started = True
+            self.console.print(event.text, end="", style="dim", markup=False, highlight=False)
+            return
+
         if event.type == "text_delta":
             if not self.echo_text or not event.text:
                 return
             self._stop_thinking()
+            self._finish_reasoning()
             if self._should_render_markdown():
                 self._stream_markdown_delta(event.text)
             else:
@@ -801,6 +831,7 @@ class CliChannel:
 
         if event.type == "run_end":
             self._stop_thinking()
+            self._finish_reasoning()
             # AgentRunner.astream 在 yield run_end 之后、退出前会在 finally 打
             # runner.run_finished 日志；必须先停掉 Live 并固化正文，避免 stderr
             # 日志打断 Live 光标回退导致正文重复渲染。
@@ -814,6 +845,7 @@ class CliChannel:
     def _finish(self, result: RunResult) -> None:
         if not self.echo_text:
             return
+        self._finish_reasoning()
         if self._should_render_markdown():
             self._flush_markdown()
             if not self._state.rendered_any and result.text:
@@ -826,7 +858,8 @@ class CliChannel:
             self.console.print(result.text, markup=False, highlight=False)
 
     def _break_line(self) -> None:
-        """如果已经输出过正文，先收口当前段，避免工具日志或确认提示与正文粘在一起。"""
+        """收口思考与正文，避免工具日志或确认提示与流式输出粘在一起。"""
+        self._finish_reasoning()
         if self._should_render_markdown():
             if self._state.live is not None or self._state.buffer or self._state.text_started:
                 self._flush_markdown()
@@ -834,6 +867,7 @@ class CliChannel:
         if self._state.text_started:
             self.console.print()
             self._state.text_started = False
+            self._state.rendered_any = True
 
     # ---------------------------------------------------------------- REPL 命令
 
@@ -872,6 +906,16 @@ class CliChannel:
             return False
         if name == "/help":
             self._show_help()
+            return True
+        if name == "/reasoning":
+            mode = arg.lower()
+            if mode not in {"", "on", "off"}:
+                self.console.print("[yellow]用法：/reasoning [on|off]（不带参数切换）[/yellow]")
+                return True
+            self.show_reasoning = not self.show_reasoning if not mode else mode == "on"
+            logger.info("cli.reasoning_display_changed", enabled=self.show_reasoning)
+            status = "开启" if self.show_reasoning else "关闭"
+            self.console.print(f"[dim]思考展示已{status}（当前 CLI，流式输出时生效）。[/dim]")
             return True
         if name == "/tools":
             await self._print_tools()

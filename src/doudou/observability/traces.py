@@ -304,6 +304,9 @@ class TraceObserver(BaseObserver):
         self._truncated.discard(context.thread_id)
 
     async def on_event(self, context: RunContext, event: RunEvent) -> None:
+        if event.type == "reasoning_delta":
+            # 思考内容仅用于实时展示，不落轨迹，也不占用关键事件的缓冲额度。
+            return
         if event.type == "text_delta":
             if event.step >= 1 and event.text:
                 texts = self._texts.setdefault(context.thread_id, {})

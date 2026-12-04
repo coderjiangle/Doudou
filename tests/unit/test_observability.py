@@ -869,6 +869,28 @@ async def test_trace_observer_keeps_timing_after_long_text_stream() -> None:
     assert step["tools"][0]["elapsed"] == 0.42
 
 
+async def test_trace_observer_does_not_persist_or_buffer_reasoning() -> None:
+    """思考增量只供实时展示，不能挤掉用于记录耗时与工具的关键事件。"""
+    from doudou.observability.traces import MAX_BUFFERED_EVENTS
+
+    store = MemoryTraceStore()
+    observer = TraceObserver(store, id_factory=lambda: "run-reasoning")
+    context = ctx()
+    await observer.on_run_start(context)
+    for _ in range(MAX_BUFFERED_EVENTS + 10):
+        await observer.on_event(context, RunEvent.reasoning_delta("推理内容", step=1))
+    await observer.on_event(context, RunEvent.text_delta("答案", step=1))
+    await observer.on_event(context, RunEvent.step_end(1, llm_elapsed=1.2, ttft=0.8))
+    await observer.on_run_end(context, RunSummary(ok=True))
+
+    record = await store.get("run-reasoning")
+    assert record is not None
+    assert record.steps_detail[0]["text"] == "答案"
+    assert record.steps_detail[0]["llm_elapsed"] == 1.2
+    assert record.steps_detail[0]["ttft"] == 0.8
+    assert "推理内容" not in str(record.as_dict())
+
+
 async def test_trace_observer_caps_control_events() -> None:
     """非文本事件仍有上限；超过上限时运行本身照样落一条。"""
     from doudou.observability.traces import MAX_BUFFERED_EVENTS

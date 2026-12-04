@@ -384,6 +384,34 @@ def test_ask_without_tool(config_dir: Path) -> None:
     assert "[offline] 收到你的消息：你好" in result.stdout  # type: ignore[attr-defined]
 
 
+@pytest.mark.parametrize("show_reasoning", [False, True])
+def test_ask_respects_reasoning_display_config(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch, show_reasoning: bool
+) -> None:
+    monkeypatch.chdir(config_dir.parent)
+    monkeypatch.setenv("DOUDOU_HOME", str(config_dir.parent))
+    monkeypatch.setenv("DOUDOU_MCP_ENABLED", "false")
+    monkeypatch.setenv("DOUDOU_SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("DOUDOU_CHANNELS_CLI_SHOW_REASONING", str(show_reasoning).lower())
+
+    def fake_model(*_args: object, **_kwargs: object) -> ScriptedChatModel:
+        return ScriptedChatModel(
+            steps=[
+                AIMessage(content="最终答案", additional_kwargs={"reasoning_content": "先分析问题"})
+            ]
+        )
+
+    monkeypatch.setattr("doudou.agent.factory.build_model", fake_model)
+    result = runner.invoke(
+        app, ["ask", "问题", "--model", "scripted:demo", "--config-dir", str(config_dir)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "最终答案" in result.stdout
+    assert ("先分析问题" in result.stdout) is show_reasoning
+    assert ("思考：" in result.stdout) is show_reasoning
+
+
 def test_ask_raw_option_prints_plain_text(config_dir: Path) -> None:
     result = invoke(
         "ask",

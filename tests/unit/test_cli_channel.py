@@ -84,6 +84,109 @@ def test_split_completed_blocks_ignores_inline_backticks() -> None:
 # --------------------------------------------------------------------------- CliChannel 渲染
 
 
+@pytest.mark.parametrize("show_reasoning", [False, True])
+async def test_cli_reasoning_is_streamed_separately_from_answer(
+    settings: Settings, show_reasoning: bool
+) -> None:
+    model = ScriptedChatModel(
+        steps=[
+            AIMessage(
+                content="最终答案", additional_kwargs={"reasoning_content": "先分析[red]问题"}
+            )
+        ]
+    )
+    bundle = build_agent(settings, model=model, tools=[])
+    console, buf = _make_plain_console()
+    channel = CliChannel(AgentRunner(bundle), console=console, show_reasoning=show_reasoning)
+
+    result = await channel.ask("问题")
+
+    assert result.ok and result.text == "最终答案"
+    if show_reasoning:
+        assert buf.getvalue() == "思考：\n先分析[red]问题\n最终答案\n"
+        assert [event.type for event in result.events].index("reasoning_delta") < [
+            event.type for event in result.events
+        ].index("text_delta")
+    else:
+        assert buf.getvalue() == "最终答案\n"
+        assert not any(event.type == "reasoning_delta" for event in result.events)
+    message = next(m for m in result.messages if isinstance(m, AIMessage))
+    assert message.additional_kwargs["reasoning_content"] == "先分析[red]问题"
+
+
+@pytest.mark.parametrize("stream,echo_text", [(False, True), (True, False)])
+async def test_cli_non_stream_and_quiet_do_not_request_reasoning(
+    settings: Settings, stream: bool, echo_text: bool
+) -> None:
+    model = ScriptedChatModel(
+        steps=[AIMessage(content="答案", additional_kwargs={"reasoning_content": "思考内容"})]
+    )
+    console, buf = _make_plain_console()
+    channel = CliChannel(
+        AgentRunner(build_agent(settings, model=model, tools=[])),
+        console=console,
+        stream=stream,
+        echo_text=echo_text,
+    )
+
+    result = await channel.ask("问题")
+
+    assert result.ok and result.text == "答案"
+    assert not any(event.type == "reasoning_delta" for event in result.events)
+    assert buf.getvalue() == ("答案\n" if echo_text else "")
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+async def test_cli_closes_reasoning_on_tools_answer_and_stream_failure(
+    settings: Settings, terminal: bool
+) -> None:
+    console, buf = _make_tty_console() if terminal else _make_plain_console()
+    channel = _make_idle_channel(settings, console)
+
+    async def events() -> AsyncIterator[RunEvent]:
+        yield RunEvent.reasoning_delta("计算中", step=1)
+        assert channel._state.status is None
+        yield RunEvent.tool_call(step=1, name="add", call_id="r1", args={})
+        assert not channel._state.reasoning_started
+        yield RunEvent.tool_result(step=1, name="add", call_id="r1", result="3")
+        yield RunEvent.reasoning_delta("检查结果", step=2)
+        yield RunEvent.text_delta("最终答案", step=2)
+        assert not channel._state.reasoning_started
+        yield RunEvent.reasoning_delta("继续检查", step=2)
+        raise RuntimeError("stream failed")
+
+    with pytest.raises(RuntimeError, match="stream failed"):
+        await channel._consume(events(), thread_id="reasoning-error")
+
+    assert channel._state.status is None
+    assert channel._state.live is None
+    assert not channel._state.reasoning_started
+    rendered = buf.getvalue()
+    assert "计算中" in rendered and "检查结果" in rendered and "继续检查" in rendered
+    assert "计算中· 调用工具" not in rendered
+
+
+async def test_cli_closes_reasoning_on_cancellation(settings: Settings) -> None:
+    console, buf = _make_plain_console()
+    channel = _make_idle_channel(settings, console)
+    waiting = asyncio.Event()
+
+    async def events() -> AsyncIterator[RunEvent]:
+        yield RunEvent.reasoning_delta("尚未完成", step=1)
+        waiting.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(channel._consume(events(), thread_id="cancel-reasoning"))
+    await waiting.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not channel._state.reasoning_started
+    assert channel._state.status is None and channel._state.live is None
+    assert buf.getvalue() == "思考：\n尚未完成\n"
+
+
 async def test_cli_channel_renders_markdown_on_tty_stream(settings: Settings) -> None:
     model = ScriptedChatModel(
         steps=[
@@ -368,9 +471,70 @@ async def test_cli_channel_help_lists_commands(settings: Settings) -> None:
 
     output = buf.getvalue()
     assert "可用命令" in output
-    for name in ("/new", "/threads", "/image", "/tools", "/help", "/exit", "/quit"):
+    for name in ("/new", "/threads", "/image", "/tools", "/reasoning", "/help", "/exit", "/quit"):
         assert name in output
     assert "直接输入内容即向助手提问" in output
+
+
+async def test_reasoning_command_controls_subsequent_repl_turns(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """命令仅切换当前客户端展示；不作为用户消息送给模型，也不改变模型历史回传。"""
+    model = ScriptedChatModel(
+        steps=[
+            AIMessage(
+                content=f"答案{index}", additional_kwargs={"reasoning_content": f"推理{index}"}
+            )
+            for index in range(1, 4)
+        ]
+    )
+    console, buf = _make_plain_console()
+    runner = AgentRunner(build_agent(settings, model=model, tools=[]))
+    channel = CliChannel(runner, console=console, show_reasoning=False)
+    commands = iter(
+        ["/reasoning ON", "问题1", "/reasoning off", "问题2", "/reasoning", "问题3", "/exit"]
+    )
+
+    async def read_line() -> str:
+        return next(commands)
+
+    monkeypatch.setattr(channel, "_read_line", read_line)
+    await channel.repl()
+
+    output = buf.getvalue()
+    assert "推理1" in output and "推理2" not in output and "推理3" in output
+    assert all(f"答案{index}" in output for index in range(1, 4))
+    assert output.count("思考展示已开启") == 2
+    assert output.count("思考展示已关闭") == 1
+    history = await runner.history(channel._active_threads["local"])
+    assert [m.content for m in history if isinstance(m, HumanMessage)] == [
+        "问题1",
+        "问题2",
+        "问题3",
+    ]
+    assert [
+        m.additional_kwargs["reasoning_content"] for m in history if isinstance(m, AIMessage)
+    ] == [
+        "推理1",
+        "推理2",
+        "推理3",
+    ]
+
+
+@pytest.mark.parametrize("initial", [False, True])
+async def test_reasoning_command_toggle_and_invalid_arguments(
+    settings: Settings, initial: bool
+) -> None:
+    console, buf = _make_plain_console()
+    channel = _make_idle_channel(settings, console)
+    channel.show_reasoning = initial
+
+    for command in ("/reasoning invalid", "/reasoning on off"):
+        assert await channel._handle_command(command, conversation_id="local") is True
+        assert channel.show_reasoning is initial
+    assert "用法：/reasoning" in buf.getvalue()
+    assert await channel._handle_command("/reasoning", conversation_id="local") is True
+    assert channel.show_reasoning is not initial
 
 
 @pytest.mark.parametrize("command", ["/", "/i", "/im"])

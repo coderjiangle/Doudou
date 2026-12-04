@@ -291,6 +291,64 @@ async def test_conversation_id_binding_is_stable(settings_for_api: Settings) -> 
 # --------------------------------------------------------------------------- SSE
 
 
+@pytest.mark.parametrize("show_reasoning", [None, False, True])
+async def test_chat_stream_reasoning_is_opt_in_and_separate_from_answer(
+    settings_for_api: Settings, show_reasoning: bool | None
+) -> None:
+    from langchain_core.messages import AIMessage
+
+    from doudou.agent.testing import ScriptedChatModel
+
+    app = create_app(settings_for_api)
+    events: list[tuple[str, dict]] = []
+    async with app.router.lifespan_context(app):
+        app.state.doudou.runner.bundle.agent._runnables = [
+            ScriptedChatModel(
+                steps=[
+                    AIMessage(content="答案", additional_kwargs={"reasoning_content": "分析问题"})
+                ]
+            )
+        ]
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            payload: dict[str, object] = {"message": "问题"}
+            if show_reasoning is not None:
+                payload["show_reasoning"] = show_reasoning
+            response = await client.post("/api/v1/chat/stream", json=payload)
+            name: str | None = None
+            for line in response.text.splitlines():
+                if line.startswith("event:"):
+                    name = line.split(":", 1)[1].strip()
+                elif line.startswith("data:") and name:
+                    events.append((name, json.loads(line.split(":", 1)[1])))
+                    name = None
+            done = next(body for name, body in events if name == "done")
+            history = await client.get(f"/api/v1/threads/{done['thread_id']}")
+
+    assert response.status_code == 200
+    assert [body for name, body in events if name == "reasoning_delta"] == (
+        [{"text": "分析问题", "step": 1}] if show_reasoning else []
+    )
+    assert "".join(body["text"] for name, body in events if name == "delta") == "答案"
+    assert done["text"] == "答案"
+    assert events[0][0] == "start" and events[-1][0] == "done"
+    if show_reasoning:
+        assert [name for name, _ in events].index("reasoning_delta") < [
+            name for name, _ in events
+        ].index("delta")
+    assert "分析问题" not in history.text
+
+
+async def test_non_stream_chat_does_not_emit_reasoning(settings_for_api: Settings) -> None:
+    from doudou.api.routes.chat import _to_request
+    from doudou.api.schemas.chat import ChatRequest
+
+    payload = ChatRequest(message="问题", show_reasoning=True)
+    assert not _to_request(payload).show_reasoning
+    assert _to_request(payload, stream=True).show_reasoning
+
+
 async def test_chat_stream_emits_expected_events(settings_for_api: Settings) -> None:
     events: list[tuple[str, dict]] = []
     async with api_client(settings_for_api) as client:

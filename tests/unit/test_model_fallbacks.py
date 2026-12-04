@@ -90,6 +90,77 @@ class InterruptedStream(ScriptedChatModel):
         raise RuntimeError("stream interrupted")
 
 
+class ReasoningStream(ScriptedChatModel):
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        for piece in ("先分析，", "再计算。"):
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(content="", additional_kwargs={"reasoning_content": piece})
+            )
+        if self.fallback_text == "interrupt":
+            raise RuntimeError("reasoning interrupted")
+        yield ChatGenerationChunk(message=AIMessageChunk(content="答案"))
+
+
+@pytest.mark.parametrize("emit_reasoning", [False, True])
+async def test_reasoning_stream_is_separate_and_keeps_complete_history(
+    emit_reasoning: bool,
+) -> None:
+    """逐片展示不污染正文；关闭展示也必须保留完整推理供后续模型调用使用。"""
+    agent = ReactAgent(model=ReasoningStream())
+    produced: list[BaseMessage] = []
+    stream = agent.astream(
+        [HumanMessage(content="计算")],
+        thread_id="reasoning-thread",
+        messages_out=produced,
+        emit_reasoning=emit_reasoning,
+    )
+    assert (await anext(stream)).type == "run_start"
+    assert (await anext(stream)).type == "step_start"
+    first = await anext(stream)
+    assert first.type == ("reasoning_delta" if emit_reasoning else "text_delta")
+    events = [first, *[event async for event in stream]]
+
+    reasoning = [event for event in events if event.type == "reasoning_delta"]
+    assert [event.text for event in reasoning] == (
+        ["先分析，", "再计算。"] if emit_reasoning else []
+    )
+    assert all(event.step == 1 and event.thread_id == "reasoning-thread" for event in reasoning)
+    assert "".join(event.text for event in events if event.type == "text_delta") == "答案"
+    assert events[-1].type == "run_end" and events[-1].text == "答案"
+    assert produced[0].additional_kwargs["reasoning_content"] == "先分析，再计算。"
+
+
+@pytest.mark.parametrize("emit_reasoning", [False, True])
+async def test_reasoning_interruption_only_blocks_fallback_when_visible(
+    emit_reasoning: bool,
+) -> None:
+    """已展示的推理不能与备用模型混合；未展示时仍可安全切换。"""
+    agent = ReactAgent(
+        model=ReasoningStream(fallback_text="interrupt"),
+        fallback_models=[ScriptedChatModel(steps=[AIMessage(content="backup")])],
+    )
+    events = []
+    if emit_reasoning:
+        with pytest.raises(RuntimeError, match="reasoning interrupted"):
+            async for event in agent.astream([HumanMessage(content="test")], emit_reasoning=True):
+                events.append(event)
+        assert [event.text for event in events if event.type == "reasoning_delta"] == [
+            "先分析，",
+            "再计算。",
+        ]
+        assert not any(event.type == "text_delta" for event in events)
+    else:
+        events = [event async for event in agent.astream([HumanMessage(content="test")])]
+        assert events[-1].type == "run_end" and events[-1].text == "backup"
+        assert not any(event.type == "reasoning_delta" for event in events)
+
+
 async def test_partial_text_is_not_replayed_with_another_model() -> None:
     agent = ReactAgent(
         model=InterruptedStream(),

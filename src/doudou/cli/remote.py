@@ -283,6 +283,7 @@ class RemoteAgentRunner:
             "channel": request.channel,
             "conversation_id": request.conversation_id,
             "new_thread": want_new,
+            "show_reasoning": request.show_reasoning,
         }
         if effective_thread:
             payload["thread_id"] = effective_thread
@@ -309,6 +310,12 @@ class RemoteAgentRunner:
                     yield RunEvent.text_delta(
                         str(data.get("text") or ""),
                         step=1,
+                        thread_id=resolved_thread or None,
+                    )
+                elif event_name == "reasoning_delta":
+                    yield RunEvent.reasoning_delta(
+                        str(data.get("text") or ""),
+                        step=int(data.get("step") or 1),
                         thread_id=resolved_thread or None,
                     )
                 elif event_name == "tool_call":

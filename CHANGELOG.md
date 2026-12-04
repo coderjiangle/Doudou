@@ -2,6 +2,16 @@
 
 按日期记录功能变更，版本号见 `src/doudou/version.py`。
 
+## 2026-12-04
+
+### CLI、Web 与 HTTP 流式展示思考内容
+
+- CLI 流式模式默认单独展示模型返回的 `reasoning_content`，可通过 `channels.cli.show_reasoning` 关闭；本地与远程模式均支持。
+- CLI 新增 `/reasoning [on|off]` 命令，在对话中临时开关思考展示；不带参数时切换，不修改配置文件。
+- HTTP `/chat/stream` 请求设置 `show_reasoning: true` 后，推送独立的 `reasoning_delta` 事件，包含 `text` 与 `step`。
+- 内置 Web 聊天页默认实时展示思考内容，完成后折叠，可在设置中关闭；显示偏好保存在浏览器。
+- 思考内容仅实时展示，不落数据库历史或运行轨迹；已展示推理后请求失败时不切换备用模型，避免混合输出。
+
 ## 2026-12-03
 
 ### 修复思考模式多步工具调用丢失 `reasoning_content` 的问题

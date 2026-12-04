@@ -269,6 +269,39 @@ async def test_remote_runner_sends_images_to_server(
     assert events[-1].type == "run_end"
 
 
+@pytest.mark.parametrize("show_reasoning", [False, True])
+async def test_remote_runner_forwards_reasoning_option_and_preserves_stream_events(
+    settings_factory: Callable[..., Settings], tmp_path: Path, show_reasoning: bool
+) -> None:
+    settings = _make_settings(settings_factory, tmp_path, "scripted:demo")
+    captured: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        body = 'event: start\ndata: {"thread_id":"t-reasoning"}\n\n'
+        if captured[-1]["show_reasoning"]:
+            body += 'event: reasoning_delta\ndata: {"text":"分析问题", "step":2}\n\n'
+        body += 'event: delta\ndata: {"text":"答案"}\n\n'
+        body += 'event: done\ndata: {"thread_id":"t-reasoning","text":"答案","steps":2}\n\n'
+        return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as client:
+        runner = RemoteAgentRunner(settings, base_url="http://mock/api/v1", client=client)
+        events = [
+            event
+            async for event in runner.astream(
+                RunRequest(text="问题", conversation_id="reasoning", show_reasoning=show_reasoning)
+            )
+        ]
+
+    assert captured[0]["show_reasoning"] is show_reasoning
+    reasoning = [event for event in events if event.type == "reasoning_delta"]
+    assert [event.text for event in reasoning] == (["分析问题"] if show_reasoning else [])
+    assert all(event.step == 2 and event.thread_id == "t-reasoning" for event in reasoning)
+    assert "".join(event.text for event in events if event.type == "text_delta") == "答案"
+    assert events[-1].type == "run_end" and events[-1].text == "答案"
+
+
 def test_build_message_restores_image_blocks() -> None:
     from doudou.cli.remote import _build_message
 

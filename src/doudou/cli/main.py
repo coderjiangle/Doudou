@@ -242,6 +242,7 @@ async def _prepare_channel(
         echo_text=not quiet,
         console=target,
         show_tool_calls=not quiet,
+        show_reasoning=settings.app.channels.cli.show_reasoning,
         render_markdown=settings.app.channels.cli.render_markdown and render_markdown,
     )
     return CliSession(
@@ -289,6 +290,7 @@ async def _prepare_remote_channel(
         remote,
         stream=stream,
         console=console,
+        show_reasoning=settings.app.channels.cli.show_reasoning,
         render_markdown=settings.app.channels.cli.render_markdown and render_markdown,
     )
     return CliSession(channel=channel, remote_runner=remote, ephemeral_serve=serve_proc)

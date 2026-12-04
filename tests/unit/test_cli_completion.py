@@ -41,6 +41,7 @@ COMMANDS = (
     ("/threads", "查看历史会话"),
     ("/image", "附加本地图片"),
     ("/tools", "列出工具"),
+    ("/reasoning", "开关思考展示"),
     ("/help", "显示帮助"),
     ("/exit", "退出"),
 )
@@ -60,6 +61,7 @@ def test_slash_lists_all_commands() -> None:
         "/threads",
         "/image",
         "/tools",
+        "/reasoning",
         "/help",
         "/exit",
     ]
@@ -71,6 +73,7 @@ def test_prefix_filters_commands() -> None:
     assert _complete(completer, "/t") == ["/threads", "/tools"]
     assert _complete(completer, "/th") == ["/threads"]
     assert _complete(completer, "/image") == ["/image"]
+    assert _complete(completer, "/rea") == ["/reasoning"]
 
 
 def test_non_slash_text_has_no_completions() -> None:

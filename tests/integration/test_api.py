@@ -119,6 +119,9 @@ async def test_web_ui_is_served(settings_for_api: Settings) -> None:
         alias = await client.get("/ui")
         avatar = await client.get("/avatar.png")
         nested_avatar = await client.get("/ui/avatar.png")
+        script = await client.get("/client.js")
+        nested_script = await client.get("/ui/client.js")
+        stats = await client.get("/stats")
 
     assert page.status_code == 200
     assert page.headers["content-type"].startswith("text/html")
@@ -134,6 +137,13 @@ async def test_web_ui_is_served(settings_for_api: Settings) -> None:
     assert 'const BASE_PATH = "/api/v1"' in page.text
     assert "avatar.png" in page.text
     assert alias.status_code == 200
+    assert stats.status_code == 200
+    for response in (page, alias, stats):
+        assert '<script src="./client.js"></script>' in response.text
+    for response in (script, nested_script):
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/javascript")
+        assert "window.DoudouApi" in response.text
 
     for response in (avatar, nested_avatar):
         assert response.status_code == 200

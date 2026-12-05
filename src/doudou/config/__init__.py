@@ -9,11 +9,9 @@ from doudou.config.loader import (
     reset_settings_cache,
 )
 from doudou.config.schema import AppConfig
-from doudou.config.settings import Secrets
 
 __all__ = [
     "AppConfig",
-    "Secrets",
     "Settings",
     "get_settings",
     "load_settings",

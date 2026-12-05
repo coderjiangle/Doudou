@@ -15,7 +15,6 @@ from doudou.config.loader import load_yaml
 from doudou.config.schema import McpConfig, McpServerSpec
 from doudou.mcp.config import (
     McpConfigError,
-    build_spec,
     manifest_from_config,
     substitute_env,
 )
@@ -61,35 +60,39 @@ def test_substitute_env_leaves_non_strings() -> None:
 
 
 def test_stdio_requires_command() -> None:
-    with pytest.raises(McpConfigError, match="必须提供 command"):
-        build_spec({"name": "bad", "transport": "stdio"})
+    with pytest.raises(ValidationError, match="必须提供 command"):
+        McpServerSpec.model_validate({"name": "bad", "transport": "stdio"})
 
 
 def test_stdio_rejects_url() -> None:
-    with pytest.raises(McpConfigError, match="不应该有 url"):
-        build_spec({"name": "bad", "transport": "stdio", "command": "x", "url": "https://x"})
+    with pytest.raises(ValidationError, match="不应该有 url"):
+        McpServerSpec.model_validate(
+            {"name": "bad", "transport": "stdio", "command": "x", "url": "https://x"}
+        )
 
 
 def test_http_requires_url() -> None:
-    with pytest.raises(McpConfigError, match="必须提供 url"):
-        build_spec({"name": "bad", "transport": "http"})
+    with pytest.raises(ValidationError, match="必须提供 url"):
+        McpServerSpec.model_validate({"name": "bad", "transport": "http"})
 
 
 def test_http_rejects_command() -> None:
-    with pytest.raises(McpConfigError, match="不应该有 command"):
-        build_spec({"name": "bad", "transport": "http", "url": "https://x", "command": "y"})
+    with pytest.raises(ValidationError, match="不应该有 command"):
+        McpServerSpec.model_validate(
+            {"name": "bad", "transport": "http", "url": "https://x", "command": "y"}
+        )
 
 
 @pytest.mark.parametrize("name", ["有中文", "with space", "-leading", "a/b", ""])
 def test_invalid_server_names(name: str) -> None:
     """server 名会成为工具前缀，因此限制字符集。"""
-    with pytest.raises(McpConfigError, match="不合法"):
-        build_spec({"name": name, "transport": "stdio", "command": "x"})
+    with pytest.raises(ValidationError, match="不合法"):
+        McpServerSpec.model_validate({"name": name, "transport": "stdio", "command": "x"})
 
 
 def test_include_exclude_overlap_rejected() -> None:
-    with pytest.raises(McpConfigError, match="同时包含"):
-        build_spec(
+    with pytest.raises(ValidationError, match="同时包含"):
+        McpServerSpec.model_validate(
             {
                 "name": "ok",
                 "transport": "stdio",
@@ -98,13 +101,6 @@ def test_include_exclude_overlap_rejected() -> None:
                 "exclude_tools": ["a"],
             }
         )
-
-
-def test_build_spec_returns_spec() -> None:
-    spec = build_spec({"name": "svc", "transport": "stdio", "command": "python"})
-
-    assert isinstance(spec, McpServerSpec)
-    assert spec.name == "svc"
 
 
 def test_unknown_field_rejected() -> None:

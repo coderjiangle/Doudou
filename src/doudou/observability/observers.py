@@ -37,14 +37,6 @@ class RunContext:
     #: 用户这一轮的输入（原文）。审计只存摘要，见 ``observability.audit``。
     text: str = ""
 
-    def as_log_fields(self) -> dict[str, Any]:
-        """给日志用的精简字段集（不含正文）。"""
-        return {
-            "thread_id": self.thread_id,
-            "channel": self.channel,
-            "user_id": self.user_id,
-        }
-
 
 @dataclass(slots=True)
 class RunSummary:

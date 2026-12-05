@@ -28,14 +28,10 @@ from doudou.config.schema import (
     McpConfig,
     McpDefaults,
     McpServerSpec,
-    McpTransportName,
 )
 from doudou.observability.logging import get_logger
 
 logger = get_logger(__name__)
-
-#: 兼容旧名字：MCP 内部一直用 ``TransportName``。
-TransportName = McpTransportName
 
 #: ``${VAR}`` 占位。
 _PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -111,20 +107,6 @@ class McpManifest(BaseModel):
 # --------------------------------------------------------------------------- 加载
 
 
-def build_spec(payload: dict[str, Any]) -> McpServerSpec:
-    """构造并校验一个 server 声明。
-
-    存在的理由：pydantic 会把 ``model_validator`` 里抛出的异常**包装**成
-    ``ValidationError``，于是 ``except McpConfigError`` 就再也抓不到了。
-    这里统一转回来，保证模块对外只有一种错误类型 —— 否则每个调用方都要
-    同时处理两种异常，迟早漏掉一个。
-    """
-    try:
-        return McpServerSpec.model_validate(payload)
-    except ValidationError as exc:
-        raise McpConfigError(_readable(exc)) from exc
-
-
 def build_manifest(payload: dict[str, Any]) -> McpManifest:
     """构造并校验整份清单，并把 ``defaults`` 合并进各 server。
 
@@ -195,9 +177,7 @@ __all__ = [
     "McpDefaults",
     "McpManifest",
     "McpServerSpec",
-    "TransportName",
     "build_manifest",
-    "build_spec",
     "manifest_from_config",
     "substitute_env",
 ]

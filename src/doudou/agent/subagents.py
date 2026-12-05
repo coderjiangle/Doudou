@@ -29,10 +29,6 @@ logger = get_logger(__name__)
 FORBIDDEN_TOOLS = frozenset({"task"})
 
 
-class SubAgentError(ValueError):
-    """子 Agent 定义不合法。"""
-
-
 class SubAgentRegistry:
     """已加载的子 Agent 定义。"""
 
@@ -114,7 +110,6 @@ class DelegationResult:
 __all__ = [
     "FORBIDDEN_TOOLS",
     "DelegationResult",
-    "SubAgentError",
     "SubAgentRegistry",
     "SubAgentSpec",
     "select_tools",

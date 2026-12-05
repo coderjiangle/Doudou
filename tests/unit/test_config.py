@@ -17,6 +17,7 @@ from doudou.config.loader import (
 )
 from doudou.config.paths import default_database_url, home_path
 from doudou.config.schema import AppConfig
+from doudou.config.settings import model_base_url
 from doudou.security.secrets import mask, redact
 from tests.conftest import MINIMAL_CONFIG
 
@@ -159,9 +160,8 @@ def test_secrets_read_from_env(settings_factory) -> None:  # type: ignore[no-unt
 
     assert settings.app.model.api_key == "sk-test"
     assert settings.app.channels.feishu.app_secret == "shh"
-    # Secrets 只是派生视图：主 provider 是 openai，所以能按 provider 取到。
-    assert settings.secrets.openai_api_key == "sk-test"
-    assert settings.secrets.feishu_app_secret == "shh"
+    # 主 provider 的通用密钥可按 provider 查询。
+    assert settings.model_api_key("openai") == "sk-test"
 
 
 def test_feishu_base_url_secret_is_applied_to_channel(settings_factory) -> None:  # type: ignore[no-untyped-def]
@@ -228,8 +228,8 @@ def test_base_urls_are_provider_scoped(settings_factory) -> None:  # type: ignor
     )
 
     assert settings.app.model.base_urls == {"openai": "https://env.example"}
-    assert settings.secrets.openai_base_url == "https://env.example"
-    assert settings.secrets.anthropic_base_url is None
+    assert model_base_url(settings.app.model, "openai") == "https://env.example"
+    assert model_base_url(settings.app.model, "anthropic") is None
 
 
 def test_env_path_uses_single_underscore(settings_factory) -> None:  # type: ignore[no-untyped-def]

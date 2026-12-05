@@ -440,7 +440,7 @@ class FeishuChannel:
         async for event in events:
             state.consume(event)
             if self._should_flush(state):
-                await self._flush(card_message_id, state, message)
+                await self._flush(card_message_id, state)
 
         await self._close(card_message_id, state, message)
 
@@ -473,9 +473,7 @@ class FeishuChannel:
         state.last_flush = now
         return True
 
-    async def _flush(
-        self, card_message_id: str | None, state: _CardState, message: InboundMessage
-    ) -> None:
+    async def _flush(self, card_message_id: str | None, state: _CardState) -> None:
         card = state.render(self.config.bot_name)
         if card_message_id is None:
             return

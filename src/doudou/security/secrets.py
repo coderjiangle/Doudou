@@ -13,6 +13,10 @@ _SENSITIVE_NAME = re.compile(
 
 MASK = "********"
 
+_URL_CREDENTIALS = re.compile(
+    r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@/\s]+)@"
+)
+
 
 def is_sensitive(name: str) -> bool:
     """字段名是否属于敏感字段。"""
@@ -28,7 +32,7 @@ def mask(value: str, *, keep: int = 4) -> str:
     return f"{value[:keep]}{MASK}"
 
 
-def redact(value: Any) -> Any:
+def redact(value: Any, *, keep: int = 4) -> Any:
     """递归打码字典/列表中的敏感字段值。
 
     非敏感字段原样保留，方便排查配置问题。敏感字段如果是字典/列表
@@ -36,22 +40,26 @@ def redact(value: Any) -> Any:
     """
     if isinstance(value, dict):
         return {
-            key: (_redact_tree(item) if is_sensitive(str(key)) else redact(item))
+            key: (
+                _redact_tree(item, keep=keep) if is_sensitive(str(key)) else redact(item, keep=keep)
+            )
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
-        return [redact(item) for item in value]
+        return [redact(item, keep=keep) for item in value]
+    if isinstance(value, str):
+        return _URL_CREDENTIALS.sub(rf"\g<scheme>\g<user>:{MASK}@", value)
     return value
 
 
-def _redact_tree(value: Any) -> Any:
+def _redact_tree(value: Any, *, keep: int) -> Any:
     """把敏感字段下的所有字符串都打码。"""
     if isinstance(value, str):
-        return mask(value)
+        return mask(value, keep=keep) if keep else MASK
     if isinstance(value, dict):
-        return {key: _redact_tree(item) for key, item in value.items()}
+        return {key: _redact_tree(item, keep=keep) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_redact_tree(item) for item in value]
+        return [_redact_tree(item, keep=keep) for item in value]
     return value
 
 

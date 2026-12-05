@@ -7,7 +7,7 @@ from datetime import datetime
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from doudou.observability.cost import UsageRecord
+from doudou.observability.cost import UsageRecord, add_cost
 from doudou.observability.logging import get_logger
 from doudou.storage.database import affected_rows
 from doudou.storage.models import UsageModel, as_utc, utcnow
@@ -48,7 +48,7 @@ class UsageRepository:
             row.tool_calls += record.tool_calls
             row.approvals += record.approvals
             row.rejections += record.rejections
-            row.cost = _add_cost(row.cost, record.cost)
+            row.cost = add_cost(row.cost, record.cost)
             row.model = record.model or row.model
             row.channel = record.channel or row.channel
             row.last_at = record.last_at
@@ -161,13 +161,6 @@ class UsageRepository:
             delete(UsageModel).where(UsageModel.thread_id == thread_id)
         )
         return affected_rows(result)
-
-
-def _add_cost(left: float | None, right: float | None) -> float | None:
-    """合并费用：任何一边未知，结果就是未知（``None`` 不等于 0）。"""
-    if left is None or right is None:
-        return None
-    return round(left + right, 6)
 
 
 def _day_cutoff(days: int) -> str:

@@ -75,7 +75,7 @@ class AgentBundle:
         if self.skills is None:
             return 0
         count = self.skills.reload()
-        self._apply_prompt()
+        self._apply_prompt(self.memory.render() if self.memory is not None else "")
         logger.info("agent.skills_refreshed", count=count)
         return count
 
@@ -87,21 +87,17 @@ class AgentBundle:
         """
         if self.memory is None:
             return 0
-        self._apply_prompt()
         content = self.memory.load()
+        self._apply_prompt(self.memory.render(content))
         logger.info("agent.memory_refreshed", chars=content.chars, files=len(content.files))
         return content.chars
 
-    def _apply_prompt(self) -> None:
+    def _apply_prompt(self, memory_text: str) -> None:
         """按当前的技能索引与记忆重新组装提示词，并交给 Agent。
 
         单点收敛：技能与记忆的更新都走它，避免两处各拼一遍导致顺序不一致。
         """
-        skills = self.skills or SkillRegistry([])
-        memory_text = self.memory.render() if self.memory is not None else ""
-        self.agent.system_prompt = load_system_prompt(
-            self.settings, skills=skills.skills, memory=memory_text
-        )
+        self.agent.system_prompt = _compose_prompt(self.settings, self.skills, memory_text)
 
 
 def build_agent(
@@ -128,14 +124,14 @@ def build_agent(
 
     Note:
         这是**同步**函数：MCP 工具的拉取是异步的，由调用方（lifespan / CLI）
-        先 ``await`` 拉好再传进来。这样工厂保持无 IO，测试更好写。
+        先 ``await`` 拉好再传进来。提示词、记忆和 Skill 在装配时从本地读取。
     """
     resolved = settings or get_settings()
 
     fallback_models: list[BaseChatModel] = []
     if model is None:
-        model = build_model(resolved.app.model, secrets=resolved.secrets, spec=model_spec)
-        fallback_models = build_fallback_models(resolved.app.model, secrets=resolved.secrets)
+        model = build_model(resolved.app.model, settings=resolved, spec=model_spec)
+        fallback_models = build_fallback_models(resolved.app.model, settings=resolved)
 
     # 记忆每轮都带进提示词，因此要能热更新（remember 工具写回后立刻生效）。
     memory = MemoryStore(resolved)
@@ -158,7 +154,7 @@ def build_agent(
             exit_stack=tool_resources,
         )
 
-    system_prompt = _compose_prompt(resolved, skills_registry, memory)
+    system_prompt = _compose_prompt(resolved, skills_registry, memory.render())
 
     # 大结果卸载：落在工作区内，模型能用 workspace_read 读回来。
     offloader = ResultOffloader(resolved)
@@ -211,9 +207,11 @@ def build_agent(
     return bundle
 
 
-def _compose_prompt(settings: Settings, skills: SkillRegistry, memory: MemoryStore) -> str:
+def _compose_prompt(settings: Settings, skills: SkillRegistry | None, memory_text: str) -> str:
     """统一组装提示词，供首次构造与各次热更新复用。"""
-    return load_system_prompt(settings, skills=skills.skills, memory=memory.render())
+    return load_system_prompt(
+        settings, skills=skills.skills if skills is not None else (), memory=memory_text
+    )
 
 
 __all__ = ["AgentBundle", "build_agent"]

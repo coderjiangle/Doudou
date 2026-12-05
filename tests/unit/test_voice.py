@@ -26,7 +26,6 @@ from doudou.channels.voice.audio import (
     VAD_WINDOW_SAMPLES,
     VoiceError,
     float32_to_wav_bytes,
-    pcm16_bytes_to_float32,
 )
 from doudou.channels.voice.deepseek_speech import (
     MAX_ASR_BYTES,
@@ -61,7 +60,7 @@ def test_float32_wav_roundtrip() -> None:
         assert wf.getframerate() == INPUT_SAMPLE_RATE
         frames = wf.readframes(wf.getnframes())
 
-    decoded = pcm16_bytes_to_float32(frames)
+    decoded = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
     assert decoded.shape == samples.shape
     assert np.allclose(decoded, samples, atol=1e-3)
 
@@ -754,7 +753,7 @@ def test_secrets_voice_api_key_falls_back_to_deepseek(
         config_yaml="tools:\n  web_search:\n    provider: deepseek\n",
         env={"DOUDOU_TOOLS_WEB_SEARCH_API_KEY": "sk-ds-search"},
     )
-    assert s1.secrets.voice_api_key == "sk-ds-search"
+    assert s1.voice_api_key == "sk-ds-search"
 
     s2 = settings_factory(
         config_yaml="tools:\n  web_search:\n    provider: deepseek\n",
@@ -763,7 +762,7 @@ def test_secrets_voice_api_key_falls_back_to_deepseek(
             "DOUDOU_CHANNELS_VOICE_API_KEY": "sk-voice-only",
         },
     )
-    assert s2.secrets.voice_api_key == "sk-voice-only"
+    assert s2.voice_api_key == "sk-voice-only"
 
 
 def test_cli_voice_help_and_devices_smoke(monkeypatch: pytest.MonkeyPatch) -> None:

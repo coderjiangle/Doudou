@@ -42,7 +42,6 @@ def build_tools(
     settings: Settings,
     *,
     store: SchedulerStore | None = None,
-    owner_user_id: str | None = None,
     default_timezone: str = "UTC",
 ) -> Sequence[BaseTool]:
     """构造定时任务工具。
@@ -50,7 +49,6 @@ def build_tools(
     Args:
         settings: 当前配置。
         store: 调度存储；为 ``None``（如无库的临时 CLI）时不注册任何工具。
-        owner_user_id: 覆盖 ``scheduler.owner_user_id``。
         default_timezone: 解释 cron/间隔用的默认时区。
     """
     if store is None:

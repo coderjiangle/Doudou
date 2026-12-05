@@ -14,7 +14,6 @@ from doudou.tools.registry import (
     describe_args,
     describe_groups,
     effective_interrupt_on,
-    find_tool,
     group_enabled,
     requires_approval,
     tool_infos,
@@ -97,7 +96,7 @@ def test_duplicate_tool_name_keeps_first(settings: Settings) -> None:
     tools = build_tools(settings, extra=[now_duplicate], extra_source="mcp:fake")
 
     assert [item.name for item in tools] == DEFAULT_TOOLS
-    now = find_tool(tools, "now")
+    now = next(item for item in tools if item.name == "now")
     assert now is not None
     assert "获取当前的日期与时间" in (now.description or "")
 

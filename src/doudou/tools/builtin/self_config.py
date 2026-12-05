@@ -15,14 +15,13 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from langchain_core.tools import BaseTool, tool
 
 from doudou.config.loader import Settings
-from doudou.security.secrets import MASK, is_sensitive
+from doudou.security.secrets import redact
 from doudou.tools.decorators import annotate, annotations_of
 from doudou.utils.text import truncate
 
@@ -52,21 +51,6 @@ _OVERVIEW = (
     "server.port",
     "server.base_path",
     "tools.loaded_names",
-)
-
-#: 密钥类字段：只显示是否已配置。
-_CREDENTIAL_FIELDS = (
-    "openai_api_key",
-    "anthropic_api_key",
-    "deepseek_api_key",
-    "tavily_api_key",
-    "feishu_app_id",
-    "feishu_app_secret",
-)
-
-#: URL 里的用户名/密码：``postgres://user:pass@host`` → ``postgres://user:********@host``。
-_URL_CREDENTIALS = re.compile(
-    r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?P<user>[^:/@\s]+):(?P<password>[^@/\s]+)@"
 )
 
 
@@ -170,8 +154,17 @@ def _snapshot(
     tools_section["loaded"] = loaded
     tools_section["loaded_names"] = [entry["name"] for entry in loaded]
 
-    credentials = {name: bool(getattr(settings.secrets, name, None)) for name in _CREDENTIAL_FIELDS}
-    credentials["api_token"] = bool(settings.api_token)
+    credentials = {
+        "openai_api_key": bool(settings.model_api_key("openai")),
+        "anthropic_api_key": bool(settings.model_api_key("anthropic")),
+        "deepseek_api_key": bool(settings.model_api_key("deepseek")),
+        "tavily_api_key": bool(settings.app.tools.web_search.api_key)
+        if settings.app.tools.web_search.provider == "tavily"
+        else False,
+        "feishu_app_id": bool(settings.app.channels.feishu.app_id),
+        "feishu_app_secret": bool(settings.app.channels.feishu.app_secret),
+        "api_token": bool(settings.api_token),
+    }
 
     data: dict[str, Any] = {
         "runtime": app["runtime"],
@@ -198,38 +191,10 @@ def _snapshot(
         },
         "credentials": credentials,
     }
-    return cast("dict[str, Any]", _sanitize(data))
+    return cast("dict[str, Any]", redact(data, keep=0))
 
 
 _MISSING = object()
-
-
-def _sanitize(value: Any) -> Any:
-    """递归脱敏：敏感字段整体打码，普通字符串里的 URL 凭据也遮掉。"""
-    if isinstance(value, dict):
-        cleaned: dict[str, Any] = {}
-        for key, item in value.items():
-            if is_sensitive(str(key)):
-                cleaned[key] = _mask_tree(item)
-            else:
-                cleaned[key] = _sanitize(item)
-        return cleaned
-    if isinstance(value, list):
-        return [_sanitize(item) for item in value]
-    if isinstance(value, str):
-        return _URL_CREDENTIALS.sub(rf"\g<scheme>\g<user>:{MASK}@", value)
-    return value
-
-
-def _mask_tree(value: Any) -> Any:
-    """敏感字段下的所有字符串都打码（保留字典的键名）。"""
-    if isinstance(value, str):
-        return MASK
-    if isinstance(value, dict):
-        return {key: _mask_tree(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_mask_tree(item) for item in value]
-    return value
 
 
 def _resolve(data: dict[str, Any], path: str) -> Any:

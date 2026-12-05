@@ -112,6 +112,19 @@ class UsageRecord:
     def total_tokens(self) -> int:
         return self.input_tokens + self.output_tokens
 
+    def accumulate(self, record: UsageRecord) -> None:
+        """累加同一会话同一天的用量，并保留最新来源信息。"""
+        self.runs += record.runs
+        self.input_tokens += record.input_tokens
+        self.output_tokens += record.output_tokens
+        self.tool_calls += record.tool_calls
+        self.approvals += record.approvals
+        self.rejections += record.rejections
+        self.cost = add_cost(self.cost, record.cost)
+        self.model = record.model or self.model
+        self.channel = record.channel or self.channel
+        self.last_at = record.last_at
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "day": self.day,
@@ -174,16 +187,7 @@ class MemoryUsageStore:
         if current is None:
             self._records[key] = record
             return
-        current.runs += record.runs
-        current.input_tokens += record.input_tokens
-        current.output_tokens += record.output_tokens
-        current.tool_calls += record.tool_calls
-        current.approvals += record.approvals
-        current.rejections += record.rejections
-        current.cost = _add_cost(current.cost, record.cost)
-        current.model = record.model or current.model
-        current.channel = record.channel or current.channel
-        current.last_at = record.last_at
+        current.accumulate(record)
 
     async def add_many(self, records: list[UsageRecord]) -> None:
         for record in records:
@@ -205,7 +209,7 @@ class MemoryUsageStore:
             bucket.tool_calls += record.tool_calls
             bucket.approvals += record.approvals
             bucket.rejections += record.rejections
-            bucket.cost = _add_cost(bucket.cost, record.cost)
+            bucket.cost = add_cost(bucket.cost, record.cost)
         return sorted(merged.values(), key=lambda item: item.total_tokens, reverse=True)
 
     async def by_day(self, *, days: int, thread_id: str | None = None) -> list[UsageRecord]:
@@ -224,7 +228,7 @@ class MemoryUsageStore:
             bucket.input_tokens += record.input_tokens
             bucket.output_tokens += record.output_tokens
             bucket.tool_calls += record.tool_calls
-            bucket.cost = _add_cost(bucket.cost, record.cost)
+            bucket.cost = add_cost(bucket.cost, record.cost)
         return sorted(merged.values(), key=lambda item: item.day, reverse=True)
 
     async def total(
@@ -237,7 +241,7 @@ class MemoryUsageStore:
                 continue
             input_tokens += record.input_tokens
             output_tokens += record.output_tokens
-            cost = _add_cost(cost, record.cost)
+            cost = add_cost(cost, record.cost)
         return input_tokens, output_tokens, cost
 
     async def delete_for_thread(self, thread_id: str) -> int:
@@ -266,7 +270,7 @@ def _copy(
     )
 
 
-def _add_cost(left: float | None, right: float | None) -> float | None:
+def add_cost(left: float | None, right: float | None) -> float | None:
     """合并费用。**任何一边未知，结果就是未知** —— 把 ``None`` 当 0 会少算钱。"""
     if left is None or right is None:
         return None
@@ -423,6 +427,7 @@ __all__ = [
     "UsageObserver",
     "UsageRecord",
     "UsageStore",
+    "add_cost",
     "build_usage_report",
     "today_key",
 ]

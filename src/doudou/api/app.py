@@ -26,6 +26,7 @@ WEB_INDEX = Path(__file__).with_name("web") / "index.html"
 WEB_STATS = Path(__file__).with_name("web") / "stats.html"
 #: 页面用的头像（由 image/icon2.jpg 缩放到 192×192）。
 WEB_AVATAR = Path(__file__).with_name("web") / "avatar.png"
+WEB_CLIENT = Path(__file__).with_name("web") / "client.js"
 
 DESCRIPTION = """\
 Doudou 个人助手 Agent 的 HTTP 接口。
@@ -100,6 +101,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/ui/avatar.png", include_in_schema=False)
     async def web_avatar() -> FileResponse:
         return FileResponse(WEB_AVATAR, media_type="image/png")
+
+    @app.get("/client.js", include_in_schema=False)
+    @app.get("/ui/client.js", include_in_schema=False)
+    async def web_client() -> FileResponse:
+        return FileResponse(WEB_CLIENT, media_type="text/javascript")
 
     @app.get("/stats", include_in_schema=False)
     @app.get("/ui/stats", include_in_schema=False)

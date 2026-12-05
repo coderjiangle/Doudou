@@ -26,7 +26,6 @@ from doudou.observability.audit import (
 from doudou.observability.buffering import (
     BufferedAuditStore,
     BufferedUsageStore,
-    pending_count,
 )
 from doudou.observability.cost import (
     MemoryUsageStore,
@@ -509,12 +508,12 @@ async def test_buffered_audit_store_batches_writes() -> None:
         await store.append(AuditEntry(audit_id=f"a{index}", kind="tool", thread_id="t1"))
 
     assert calls == []  # 还没到阈值，一条都没落盘
-    assert pending_count(store) == 5
+    assert len(store._pending) == 5
 
     await store.flush()
 
     assert calls == [5]
-    assert pending_count(store) == 0
+    assert len(store._pending) == 0
     assert len(await store.list_recent()) == 5
 
 
@@ -549,7 +548,7 @@ async def test_buffered_audit_store_flushes_on_threshold() -> None:
     for index in range(3):
         await store.append(AuditEntry(audit_id=f"a{index}", kind="tool", thread_id="t1"))
 
-    assert pending_count(store) == 0  # 到阈值自动落盘
+    assert len(store._pending) == 0  # 到阈值自动落盘
     assert len(inner._entries) == 3
 
 
@@ -562,7 +561,7 @@ async def test_buffered_usage_store_merges_same_bucket() -> None:
     await store.add(UsageRecord(day=day, thread_id="t1", input_tokens=10, runs=1, cost=0.1))
     await store.add(UsageRecord(day=day, thread_id="t1", input_tokens=5, runs=1, cost=0.2))
 
-    assert pending_count(store) == 1
+    assert len(store._pending) == 1
     await store.flush()
 
     by_thread = await store.by_thread(days=2)
@@ -597,31 +596,25 @@ async def test_buffered_usage_total_reads_pending_without_flushing() -> None:
 
     # 预算检查：算上缓冲区，但不落盘
     assert await store.total(day=day, include_pending=True) == (10, 0, 0.1)
-    assert pending_count(store) == 1
+    assert len(store._pending) == 1
 
     # 普通读取：先落盘再看
     assert await store.total(day=day) == (10, 0, 0.1)
-    assert pending_count(store) == 0
+    assert len(store._pending) == 0
 
 
 async def test_buffered_store_survives_inner_failure() -> None:
     """内层写失败只告警，不能把异常抛回运行链路。"""
 
-    class Broken:
-        async def append(self, entry: AuditEntry) -> None:
+    class Broken(MemoryAuditStore):
+        async def append_many(self, entries: list[AuditEntry]) -> None:
             raise RuntimeError("库挂了")
 
-        async def list_recent(self, **kwargs: Any) -> list[AuditEntry]:
-            return []
-
-        async def get(self, audit_id: str) -> AuditEntry | None:
-            return None
-
-    store = BufferedAuditStore(Broken(), max_pending=1)  # type: ignore[arg-type]
+    store = BufferedAuditStore(Broken(), max_pending=1)
 
     await store.append(AuditEntry(audit_id="a1", kind="tool", thread_id="t1"))
 
-    assert pending_count(store) == 0  # 丢掉了，但没把异常抛出去
+    assert len(store._pending) == 0  # 丢掉了，但没把异常抛出去
 
 
 # --------------------------------------------------------------------------- 观察者协议
@@ -761,7 +754,7 @@ async def test_buffered_audit_delete_drops_pending() -> None:
     await store.append(AuditEntry(audit_id="a2", kind="tool", thread_id="t2"))
 
     await store.delete_for_thread("t1")
-    assert pending_count(store) == 1
+    assert len(store._pending) == 1
 
     await store.flush()
     assert [entry.audit_id for entry in await inner.list_recent(limit=10)] == ["a2"]

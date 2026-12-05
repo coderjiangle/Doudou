@@ -14,10 +14,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
 
 from doudou.observability.audit import AuditEntry, AuditStore
-from doudou.observability.cost import UsageRecord, UsageStore
+from doudou.observability.cost import UsageRecord, UsageStore, add_cost
 from doudou.observability.logging import get_logger
 from doudou.observability.traces import TraceRecord, TraceStore
 
@@ -54,13 +53,8 @@ class BufferedAuditStore(AuditStore):
             return 0
         entries = list(self._pending.values())
         self._pending.clear()
-        append_many = getattr(self.inner, "append_many", None)
         try:
-            if append_many is not None:
-                await append_many(entries)
-            else:
-                for entry in entries:
-                    await self.inner.append(entry)
+            await self.inner.append_many(entries)
         except Exception:
             # 失败就把这批放回去？不行 —— 会造成「越攒越多、越写越慢」的雪崩。
             # 审计失败只告警（观察者那层还有一道 try/except），丢一批可接受。
@@ -118,13 +112,8 @@ class BufferedUsageStore(UsageStore):
             return 0
         records = list(self._pending.values())
         self._pending.clear()
-        add_many = getattr(self.inner, "add_many", None)
         try:
-            if add_many is not None:
-                await add_many(records)
-            else:
-                for record in records:
-                    await self.inner.add(record)
+            await self.inner.add_many(records)
         except Exception:
             logger.warning("usage.batch_failed", dropped=len(records), exc_info=True)
             return 0
@@ -162,7 +151,7 @@ class BufferedUsageStore(UsageStore):
                 continue
             input_tokens += record.input_tokens
             output_tokens += record.output_tokens
-            cost = _add_cost(cost, record.cost)
+            cost = add_cost(cost, record.cost)
         return input_tokens, output_tokens, cost
 
     async def delete_for_thread(self, thread_id: str) -> int:
@@ -201,13 +190,8 @@ class BufferedTraceStore(TraceStore):
             return 0
         records = list(self._pending.values())
         self._pending.clear()
-        append_many = getattr(self.inner, "append_many", None)
         try:
-            if append_many is not None:
-                await append_many(records)
-            else:
-                for record in records:
-                    await self.inner.append(record)
+            await self.inner.append_many(records)
         except Exception:
             # 与审计一致：失败就丢弃这批，绝不造成「越攒越多、越写越慢」的雪崩。
             logger.warning("trace.batch_failed", dropped=len(records), exc_info=True)
@@ -268,30 +252,8 @@ def _merge(current: UsageRecord | None, incoming: UsageRecord) -> UsageRecord:
     """合并同一条 (day, thread) 的两次记录。"""
     if current is None:
         return incoming
-    current.runs += incoming.runs
-    current.input_tokens += incoming.input_tokens
-    current.output_tokens += incoming.output_tokens
-    current.tool_calls += incoming.tool_calls
-    current.approvals += incoming.approvals
-    current.rejections += incoming.rejections
-    current.cost = _add_cost(current.cost, incoming.cost)
-    current.model = incoming.model or current.model
-    current.channel = incoming.channel or current.channel
-    current.last_at = incoming.last_at
+    current.accumulate(incoming)
     return current
-
-
-def _add_cost(left: float | None, right: float | None) -> float | None:
-    """合并费用：任何一边未知，结果就是未知（``None`` 不等于 0）。"""
-    if left is None or right is None:
-        return None
-    return round(left + right, 6)
-
-
-def pending_count(store: object) -> int:
-    """给测试与检视用的缓冲区长度。"""
-    pending: Any = getattr(store, "_pending", None)
-    return len(pending) if pending is not None else 0
 
 
 __all__ = [
@@ -299,5 +261,4 @@ __all__ = [
     "BufferedAuditStore",
     "BufferedTraceStore",
     "BufferedUsageStore",
-    "pending_count",
 ]

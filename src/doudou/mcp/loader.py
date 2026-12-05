@@ -61,18 +61,9 @@ def rename_tool(tool: BaseTool, *, server: str) -> BaseTool:
     return tool
 
 
-def split_prefixed_name(name: str) -> tuple[str | None, str]:
-    """拆出 ``(server, tool)``；没有前缀时 server 为 ``None``。"""
-    if PREFIX_SEPARATOR not in name:
-        return None, name
-    server, _, tool = name.partition(PREFIX_SEPARATOR)
-    return server, tool
-
-
 __all__ = [
     "PREFIX_SEPARATOR",
     "build_connection",
     "prefixed_name",
     "rename_tool",
-    "split_prefixed_name",
 ]

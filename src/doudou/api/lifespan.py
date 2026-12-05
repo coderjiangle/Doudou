@@ -135,7 +135,7 @@ async def create_state(settings: Settings | None = None) -> AppState:
     mcp_tools = await mcp.start()
 
     # 定时任务存储也要在建 Agent 之前备好：``schedule_*`` 工具是 Agent 的一部分。
-    scheduler_store = build_scheduler_store(resolved, database)
+    scheduler_store = build_scheduler_store(database)
 
     bundle = build_agent(
         resolved,
@@ -190,7 +190,7 @@ async def create_state(settings: Settings | None = None) -> AppState:
     )
 
 
-def build_scheduler_store(settings: Settings, database: Database | None) -> SchedulerStore:
+def build_scheduler_store(database: Database | None) -> SchedulerStore:
     """按配置选调度存储：有库用 SQL，否则用内存（重启即丢，仅够单进程临时用）。"""
     if database is not None:
         return SqlSchedulerStore(database)

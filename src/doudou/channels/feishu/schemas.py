@@ -13,27 +13,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class TextContent(BaseModel):
-    """``message_type == "text"`` 的 content。"""
-
-    model_config = ConfigDict(extra="ignore")
-
-    text: str = ""
-
-
-class PostNode(BaseModel):
-    """``message_type == "post"``（富文本）里的一个节点。"""
-
-    model_config = ConfigDict(extra="ignore")
-
-    tag: str = ""
-    text: str = ""
-    href: str = ""
-    user_id: str = ""
-    #: ``tag == "a"`` 时是链接，``tag == "at"`` 时是 @ 某人。
-    content: Any | None = None
-
-
 class CardActionValue(BaseModel):
     """卡片按钮的 ``value`` 字段。
 
@@ -145,7 +124,5 @@ def _parse_post(payload: dict[str, Any]) -> ParsedContent:
 __all__ = [
     "CardActionValue",
     "ParsedContent",
-    "PostNode",
-    "TextContent",
     "parse_content",
 ]

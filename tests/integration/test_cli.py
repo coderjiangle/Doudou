@@ -611,6 +611,30 @@ def test_tools_show_unknown_name(config_dir: Path) -> None:
     assert result.exit_code == 2  # type: ignore[attr-defined]
 
 
+def test_tool_inspection_includes_configured_subagents(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """列表和单工具查询应与 Agent 装配一样暴露委派工具。"""
+    monkeypatch.setenv("DOUDOU_HOME", str(config_dir.parent))
+    monkeypatch.setenv("DOUDOU_MODEL_PRIMARY", "scripted:demo")
+    monkeypatch.setenv("DOUDOU_MCP_ENABLED", "false")
+    monkeypatch.setenv("DOUDOU_SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv(
+        "DOUDOU_AGENT_SUBAGENTS",
+        json.dumps(
+            [{"name": "helper", "description": "测试助手", "prompt": "报告时间", "tools": ["now"]}]
+        ),
+    )
+
+    listed = invoke("tools", "list", "--no-mcp", "--config-dir", str(config_dir))
+    shown = invoke("tools", "show", "task", "--config-dir", str(config_dir))
+
+    assert listed.exit_code == 0, listed.output  # type: ignore[attr-defined]
+    assert "task" in listed.stdout  # type: ignore[attr-defined]
+    assert shown.exit_code == 0, shown.output  # type: ignore[attr-defined]
+    assert json.loads(shown.stdout)["name"] == "task"  # type: ignore[attr-defined]
+
+
 def test_config_check_succeeds_with_warning(config_dir: Path) -> None:
     """没有模型凭据只告警，不阻塞 —— 用户可以用离线模型继续。"""
     result = invoke("config", "check", "--config-dir", str(config_dir))

@@ -49,8 +49,8 @@ def api_key_for(settings: Settings) -> str | None:
     if config.api_key:
         return config.api_key
     if config.provider == "deepseek":
-        return settings.secrets.deepseek_api_key
-    return settings.secrets.tavily_api_key
+        return settings.model_api_key("deepseek")
+    return None
 
 
 def missing_requirement(settings: Settings) -> str | None:

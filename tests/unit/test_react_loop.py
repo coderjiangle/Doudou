@@ -16,7 +16,6 @@ from doudou.agent.react import (
     ToolApprovalRequest,
     _finalize_tool_calls,
     _ModelTurn,
-    build_messages,
 )
 from doudou.agent.testing import ScriptedChatModel, summarize_last_tool_result, tool_call
 from doudou.tools.decorators import annotate
@@ -383,15 +382,6 @@ async def test_arg_error_short_circuits_tool_execution() -> None:
 
 
 # --------------------------------------------------------------------------- 消息组装
-
-
-def test_build_messages_order() -> None:
-    messages = build_messages("sys", [HumanMessage(content="旧")], "新")
-    assert [type(message).__name__ for message in messages] == [
-        "SystemMessage",
-        "HumanMessage",
-        "HumanMessage",
-    ]
 
 
 def test_finalize_tool_calls_merges_index_order() -> None:

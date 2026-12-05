@@ -698,6 +698,7 @@
   <img id="imageViewerContent" alt="图片原图">
 </dialog>
 
+<script src="./client.js"></script>
 <script>
 (() => {
   "use strict";
@@ -721,34 +722,15 @@
   // ------------------------------------------------------------------ 基础请求
 
   function apiRoot() {
-    const raw = el("baseUrl").value.trim().replace(/\/+$/, "");
-    const root = raw || location.origin;
-    return /\/api\/v\d+$/i.test(root) ? root : `${root}${BASE_PATH}`;
+    return DoudouApi.root(el("baseUrl").value, BASE_PATH);
   }
 
   function authHeaders(json) {
-    const headers = {};
-    const token = el("token").value.trim();
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (json) headers["Content-Type"] = "application/json";
-    return headers;
+    return DoudouApi.headers(el("token").value, json);
   }
 
-  async function request(path, options = {}) {
-    const response = await fetch(`${apiRoot()}${path}`, {
-      ...options,
-      headers: { ...authHeaders(Boolean(options.body)), ...(options.headers || {}) },
-    });
-    if (!response.ok) {
-      let message = `HTTP ${response.status}`;
-      try {
-        const body = await response.json();
-        if (body && body.error && body.error.message) message = body.error.message;
-      } catch (_) { /* 非 JSON 错误体，保留状态码 */ }
-      if (response.status === 401) message = "访问令牌无效或未填写（点右上角「设置」）";
-      throw new Error(message);
-    }
-    return response;
+  function request(path, options = {}) {
+    return DoudouApi.request(apiRoot(), el("token").value, path, options);
   }
 
   function showError(message) {

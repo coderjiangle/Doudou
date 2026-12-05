@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from doudou.observability.logging import get_logger
@@ -83,12 +83,6 @@ class ApprovalRepository:
     async def list_recent(self, *, limit: int = 50) -> list[ApprovalModel]:
         statement = select(ApprovalModel).order_by(ApprovalModel.created_at.desc()).limit(limit)
         return list((await self.session.execute(statement)).scalars().all())
-
-    async def count_pending(self) -> int:
-        statement = select(func.count(ApprovalModel.approval_id)).where(
-            ApprovalModel.status == "pending"
-        )
-        return int((await self.session.execute(statement)).scalar_one())
 
     async def delete_all(self) -> int:
         from doudou.storage.database import affected_rows

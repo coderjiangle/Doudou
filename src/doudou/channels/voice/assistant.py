@@ -100,7 +100,7 @@ class VoiceAssistant:
         self.console = console or Console()
         self.conversation_id = conversation_id
 
-        api_key = settings.secrets.voice_api_key or ""
+        api_key = settings.voice_api_key or ""
         if (asr is None or tts is None) and not api_key:
             raise VoiceError(
                 "缺少 DeepSeek 语音 API Key。请在 .env 中配置 DOUDOU_CHANNELS_VOICE_API_KEY"

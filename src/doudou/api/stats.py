@@ -75,7 +75,7 @@ def build_stats(
         "by_day": by_day,
         "by_channel": _by_channel(runs),
         "tools": _tools(tools),
-        "approvals": _approvals(runs, tools),
+        "approvals": _approvals(tools),
     }
 
 
@@ -217,12 +217,11 @@ def _tools(tools: Sequence[ToolSample]) -> list[dict[str, Any]]:
     return result
 
 
-def _approvals(runs: Sequence[RunSample], tools: Sequence[ToolSample]) -> dict[str, Any]:
+def _approvals(tools: Sequence[ToolSample]) -> dict[str, Any]:
     """人工确认统计。
 
     ``approved is None`` 表示**该工具不需要确认**（根本没问过）—— 必须和「同意了」
     分开算，否则会报告「全都经过人确认」，那是假的。以工具维度为准（更细），
-    运行维度只作交叉校验。
     """
     required = [tool for tool in tools if tool.approved is not None]
     approvals = sum(1 for tool in required if tool.approved)

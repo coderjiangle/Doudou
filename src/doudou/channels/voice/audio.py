@@ -70,14 +70,6 @@ def float32_to_wav_bytes(
     return buffer.getvalue()
 
 
-def pcm16_bytes_to_float32(pcm_bytes: bytes) -> npt.NDArray[np.float32]:
-    """把 16-bit PCM 字节解码为 ``[-1.0, 1.0]`` float32 数组。"""
-    if not pcm_bytes:
-        return np.zeros(0, dtype=np.float32)
-    arr = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32)
-    return arr / 32768.0
-
-
 class SoundDeviceMic:
     """基于 ``sounddevice.InputStream`` 的 16 kHz 单声道麦克风采集器。"""
 
@@ -276,5 +268,4 @@ __all__ = [
     "VoiceError",
     "float32_to_pcm16_bytes",
     "float32_to_wav_bytes",
-    "pcm16_bytes_to_float32",
 ]

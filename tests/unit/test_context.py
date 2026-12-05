@@ -649,12 +649,21 @@ def test_remember_tool_needs_approval(memory_settings) -> None:
     assert annotations_of(tool).side_effects is True
 
 
-def test_remember_tool_writes_and_refreshes_prompt(memory_settings) -> None:
+def test_remember_tool_writes_and_refreshes_prompt(memory_settings, monkeypatch) -> None:
     """端到端：调 remember → 文件写入 → 提示词立刻带上新记忆。"""
     from doudou.agent.factory import build_agent
 
     settings = memory_settings()
     bundle = build_agent(settings, model=ScriptedChatModel(steps=[]))
+    assert bundle.memory is not None
+    reads = []
+    original_load = bundle.memory.load
+
+    def tracked_load():
+        reads.append(True)
+        return original_load()
+
+    monkeypatch.setattr(bundle.memory, "load", tracked_load)
     remember = next(tool for tool in bundle.tools if tool.name == "remember")
     assert "用户在做 Doudou 这个项目" not in bundle.system_prompt
 
@@ -664,3 +673,4 @@ def test_remember_tool_writes_and_refreshes_prompt(memory_settings) -> None:
     # 回调已触发 → 提示词里必须立刻有了，且 Agent 用的是同一份
     assert "用户在做 Doudou 这个项目" in bundle.system_prompt
     assert bundle.agent.system_prompt == bundle.system_prompt
+    assert len(reads) == 1

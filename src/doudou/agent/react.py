@@ -926,25 +926,9 @@ def _union_duration(intervals: Sequence[tuple[float, float]]) -> float:
     return total
 
 
-def build_messages(
-    system_prompt: str,
-    history: Sequence[BaseMessage] = (),
-    user_text: str = "",
-) -> list[BaseMessage]:
-    """组装一次运行的输入上下文。"""
-    messages: list[BaseMessage] = []
-    if system_prompt:
-        messages.append(SystemMessage(content=system_prompt))
-    messages.extend(history)
-    if user_text:
-        messages.append(HumanMessage(content=user_text))
-    return messages
-
-
 __all__ = [
     "ApprovalHook",
     "ReactAgent",
     "RunResult",
     "ToolApprovalRequest",
-    "build_messages",
 ]

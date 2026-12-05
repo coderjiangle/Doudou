@@ -10,7 +10,6 @@ from doudou.mcp.loader import (
     build_connection,
     prefixed_name,
     rename_tool,
-    split_prefixed_name,
 )
 
 
@@ -97,11 +96,6 @@ def test_rename_tool_keeps_schema_and_description() -> None:
     assert renamed.name == "srv__search"
     assert renamed.args_schema is original_schema
     assert renamed.description == original_description
-
-
-def test_split_prefixed_name() -> None:
-    assert split_prefixed_name("github__search") == ("github", "search")
-    assert split_prefixed_name("plain") == (None, "plain")
 
 
 def test_two_servers_with_same_tool_name_do_not_collide() -> None:

@@ -231,15 +231,10 @@ class PermissionDenied(PermissionError):
     """
 
 
-def build_policy(config: AppConfig) -> PermissionPolicy:
-    return PermissionPolicy(config)
-
-
 __all__ = [
     "PermissionDecision",
     "PermissionDenied",
     "PermissionPolicy",
-    "build_policy",
     "glob_to_regex",
     "normalize_workspace_path",
     "relative_workspace_path",

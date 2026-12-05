@@ -90,7 +90,7 @@ def build_tools(
     for spec in agents.specs:
         try:
             child_models[spec.name] = (
-                build_model(settings.app.model, secrets=settings.secrets, spec=spec.model)
+                build_model(settings.app.model, settings=settings, spec=spec.model)
                 if spec.model is not None
                 else model
             )

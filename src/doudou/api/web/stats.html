@@ -252,6 +252,7 @@
   <div class="dlg-body" id="detailBody"></div>
 </dialog>
 
+<script src="./client.js"></script>
 <script>
 (() => {
   "use strict";
@@ -266,30 +267,13 @@
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
   function apiRoot() {
-    const raw = (localStorage.getItem(LS_BASE) || "").trim().replace(/\/+$/, "");
-    const root = raw || location.origin;
-    return /\/api\/v\d+$/i.test(root) ? root : `${root}${BASE_PATH}`;
-  }
-
-  function authHeaders(json) {
-    const headers = {};
-    const token = (localStorage.getItem(LS_TOKEN) || "").trim();
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (json) headers["Content-Type"] = "application/json";
-    return headers;
+    return DoudouApi.root(localStorage.getItem(LS_BASE) || "", BASE_PATH);
   }
 
   async function request(path) {
-    const response = await fetch(`${apiRoot()}${path}`, { headers: authHeaders(false) });
-    if (!response.ok) {
-      let message = `HTTP ${response.status}`;
-      try {
-        const body = await response.json();
-        if (body && body.error && body.error.message) message = body.error.message;
-      } catch (_) { /* 非 JSON 错误体，保留状态码 */ }
-      if (response.status === 401) message = "访问令牌无效或未填写（点右上角「设置」）";
-      throw new Error(message);
-    }
+    const response = await DoudouApi.request(
+      apiRoot(), localStorage.getItem(LS_TOKEN) || "", path
+    );
     return response.json();
   }
 

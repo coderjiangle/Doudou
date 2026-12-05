@@ -57,8 +57,7 @@ BUILTIN_PROVIDERS: tuple[tuple[str, ToolProvider], ...] = (
 #: 全部内置分组，供 ``config check`` 与文档引用。
 ALL_GROUPS: tuple[str, ...] = tuple(group for group, _ in BUILTIN_PROVIDERS)
 
-#: ``extra`` 工具的默认分组与来源。
-EXTRA_GROUP = "mcp"
+#: ``extra`` 工具的默认来源。
 EXTRA_SOURCE = "mcp"
 
 #: 这几个分组的提供方需要「Agent 上下文」里的对象（索引/记忆/工具清单/调度存储），
@@ -230,55 +229,19 @@ def tool_infos(
     *,
     tools: Sequence[BaseTool] | None = None,
     extra: Iterable[BaseTool] = (),
-    extra_group: str = EXTRA_GROUP,
     extra_source: str = EXTRA_SOURCE,
 ) -> list[ToolInfo]:
-    """生成工具清单（含是否需要人工确认）。
-
-    两种模式：
-
-    * **不给 ``tools``** —— 遍历 provider 从配置推导，分组与来源在产生处确定。
-      用于 ``config check``：那里想看的是「按当前配置**应该**装载什么」，
-      不应该去连 MCP。
-    * **给了 ``tools``** —— 描述**实际装载**的那批工具（``AgentBundle.tools``）。
-      MCP 工具是运行时拉取的、不在 provider 里，只有这条路径能把它们列出来；
-      分组与来源从工具自身的注解里读（``mcp:demo`` 之类）。
-    """
-    if tools is not None:
-        return [
-            _info_from_annotations(settings, item)
-            for item in tools
-            if item.name not in settings.app.tools.disabled
-        ]
-
-    infos: list[ToolInfo] = []
-    seen: set[str] = set()
-
-    for group, provider in BUILTIN_PROVIDERS:
-        if not group_enabled(settings, group):
-            continue
-        # skills / memory 的提供方在此会各自去加载索引与记忆文件，构造得出来；
-        # delegation（``task``）不行 —— 它需要**主模型**与「其它工具的清单」，
-        # 那是运行期才有的东西。因此配置派生视图里没有 ``task``，
-        # 要看实际装载请用 ``doudou tools list``（走 ``tools=`` 那条路径）。
-        if group == DELEGATION_GROUP:
-            continue
-        items: Sequence[BaseTool] = (
-            skills.build_tools(settings)
-            if group == SKILLS_GROUP
-            else memory.build_tools(settings)
-            if group == MEMORY_GROUP
-            else provider(settings)
-        )
-        for item in items:
-            _collect_info(
-                infos, seen, item, group=group, source=f"builtin:{group}", settings=settings
-            )
-
-    for item in extra:
-        _collect_info(infos, seen, item, group=extra_group, source=extra_source, settings=settings)
-
-    return infos
+    """描述已装配的工具；省略 tools 时通过统一注册表构造内置工具。"""
+    resolved = (
+        tools
+        if tools is not None
+        else build_tools(settings, extra=extra, extra_source=extra_source)
+    )
+    return [
+        _info_from_annotations(settings, item)
+        for item in resolved
+        if item.name not in settings.app.tools.disabled
+    ]
 
 
 def _info_from_annotations(settings: Settings, item: BaseTool) -> ToolInfo:
@@ -299,32 +262,6 @@ def _info_from_annotations(settings: Settings, item: BaseTool) -> ToolInfo:
         requires_approval=requires_approval(settings, item),
         side_effects=annotations.side_effects,
         timeout=annotations.timeout,
-    )
-
-
-def _collect_info(
-    infos: list[ToolInfo],
-    seen: set[str],
-    item: BaseTool,
-    *,
-    group: str,
-    source: str,
-    settings: Settings,
-) -> None:
-    if item.name in seen or item.name in settings.app.tools.disabled:
-        return
-    seen.add(item.name)
-    infos.append(
-        ToolInfo(
-            name=item.name,
-            description=(item.description or "").strip(),
-            group=group,
-            source=source,
-            args=describe_args(item),
-            requires_approval=requires_approval(settings, item),
-            side_effects=annotations_of(item).side_effects,
-            timeout=annotations_of(item).timeout,
-        )
     )
 
 
@@ -415,20 +352,11 @@ def describe_args(item: BaseTool) -> dict[str, str]:
     return described
 
 
-def find_tool(tools: Sequence[BaseTool], name: str) -> BaseTool | None:
-    """按名字查工具。"""
-    for item in tools:
-        if item.name == name:
-            return item
-    return None
-
-
 __all__ = [
     "ALL_GROUPS",
     "BUILTIN_PROVIDERS",
     "CONTEXT_GROUPS",
     "DELEGATION_GROUP",
-    "EXTRA_GROUP",
     "EXTRA_SOURCE",
     "MEMORY_GROUP",
     "SKILLS_GROUP",
@@ -439,7 +367,6 @@ __all__ = [
     "describe_args",
     "describe_groups",
     "effective_interrupt_on",
-    "find_tool",
     "group_enabled",
     "requires_approval",
     "tool_infos",

@@ -119,9 +119,9 @@ class MemoryStore:
             truncated=truncated,
         )
 
-    def render(self) -> str:
+    def render(self, content: MemoryContent | None = None) -> str:
         """渲染成提示词里的一节；没有记忆时返回空串。"""
-        content = self.load()
+        content = content if content is not None else self.load()
         if content.empty:
             return ""
         return f"{MEMORY_SECTION_TITLE}\n\n{content.text}"

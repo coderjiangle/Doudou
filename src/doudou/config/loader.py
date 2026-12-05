@@ -6,12 +6,11 @@
 
 环境变量名 = ``DOUDOU_`` + ``config.yaml`` 的路径（下划线连接），例如
 ``DOUDOU_MODEL_PRIMARY``、``DOUDOU_MODEL_MAX_TOKENS``。映射逻辑见
-:mod:`doudou.config.env`；旧的无前缀厂商变量仍兼容但会打弃用日志。
+:mod:`doudou.config.env`。
 """
 
 from __future__ import annotations
 
-import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
@@ -22,7 +21,7 @@ from pydantic import BaseModel, ConfigDict
 from doudou.config.env import build_overrides, read_env
 from doudou.config.paths import default_env_file, doudou_home
 from doudou.config.schema import AppConfig
-from doudou.config.settings import Secrets
+from doudou.config.settings import model_api_key
 from doudou.observability.logging import get_logger
 
 logger = get_logger(__name__)
@@ -68,13 +67,23 @@ class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
     app: AppConfig
-    secrets: Secrets
     home_dir: Path
     config_dir: Path
     config_file: Path | None = None
     loaded_files: tuple[Path, ...] = ()
     #: HTTP API 访问令牌（来自 ``DOUDOU_API_TOKEN``），非空即开启鉴权。
     api_token: str | None = None
+
+    def model_api_key(self, provider: str | None) -> str | None:
+        """查询模型密钥；DeepSeek 可复用搜索服务的密钥。"""
+        key = model_api_key(self.app.model, provider)
+        web = self.app.tools.web_search
+        return key or (web.api_key if provider == "deepseek" and web.provider == provider else None)
+
+    @property
+    def voice_api_key(self) -> str | None:
+        """语音专用密钥优先，其次复用 DeepSeek 密钥。"""
+        return self.app.channels.voice.api_key or self.model_api_key("deepseek")
 
     # ---------------------------------------------------------------- 派生路径
 
@@ -181,7 +190,6 @@ def load_settings(
 
     return Settings(
         app=app,
-        secrets=Secrets.from_config(app),
         home_dir=home,
         config_dir=resolved_config_dir,
         config_file=main_path if main_path.is_file() else None,
@@ -202,12 +210,6 @@ def get_settings() -> Settings:
 def reset_settings_cache() -> None:
     """清空配置缓存（测试与 ``--reload`` 场景用）。"""
     get_settings.cache_clear()
-
-
-def env_var(name: str) -> str | None:
-    """读取原始环境变量，供少量无法走配置模型的场景使用。"""
-    value = os.environ.get(name)
-    return value or None
 
 
 __all__ = [

@@ -421,11 +421,6 @@ def _summary_messages(summary: str) -> list[BaseMessage]:
     ]
 
 
-def render_summary(summary: str) -> str:
-    """给检视接口/CLI 用的摘要渲染。"""
-    return f"{SUMMARY_PREFIX}\n{summary}"
-
-
 def is_summary_message(message: BaseMessage) -> bool:
     """判断是否为上下文压缩产出的摘要 SystemMessage。"""
     return isinstance(message, SystemMessage) and content_to_text(
@@ -495,6 +490,5 @@ __all__ = [
     "Summarizer",
     "context_report",
     "is_summary_message",
-    "render_summary",
     "trim_to_budget",
 ]

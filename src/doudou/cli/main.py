@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -18,7 +19,13 @@ from rich.table import Table
 
 from doudou.agent.factory import AgentBundle, build_agent
 from doudou.agent.messages import MAX_IMAGES
-from doudou.agent.models import ModelBuildError, credential_hint, has_credential, parse_spec
+from doudou.agent.models import (
+    ModelBuildError,
+    build_fallback_models,
+    build_model,
+    credential_hint,
+    parse_spec,
+)
 from doudou.agent.react import ApprovalHook, RunResult
 from doudou.channels.cli_channel import (
     CliChannel,
@@ -48,7 +55,7 @@ from doudou.skills.registry import SkillRegistry
 from doudou.storage.database import Database, create_database
 from doudou.storage.history import SqlHistoryStore
 from doudou.storage.scheduled import SqlSchedulerStore
-from doudou.tools.registry import build_tools, describe_groups, tool_infos
+from doudou.tools.registry import ToolInfo, build_tools, describe_groups, group_enabled, tool_infos
 from doudou.utils.asyncio_compat import run_async
 from doudou.utils.console import configure_stdio
 from doudou.utils.optional import install_hint, missing_modules, module_available
@@ -730,6 +737,35 @@ def ask(
 # --------------------------------------------------------------------------- 自省
 
 
+async def _collect_tool_infos(
+    settings: Settings, *, no_mcp: bool = False
+) -> tuple[list[ToolInfo], McpRuntime | None]:
+    """通过统一装配入口收集工具信息，并在同一事件循环释放资源。"""
+    async with AsyncExitStack() as resources:
+        scheduler_store, database = await _open_scheduler_store(settings)
+        if database is not None:
+            resources.push_async_callback(database.dispose)
+        runtime = None if no_mcp else McpRuntime(settings)
+        extra_tools: Sequence[BaseTool] = ()
+        if runtime is not None:
+            resources.push_async_callback(runtime.stop)
+            extra_tools = await runtime.start()
+        model = None
+        fallback_models = []
+        if settings.app.agent.subagents and group_enabled(settings, "delegation"):
+            model = build_model(settings.app.model, settings=settings)
+            fallback_models = build_fallback_models(settings.app.model, settings=settings)
+        tools = build_tools(
+            settings,
+            extra=extra_tools,
+            scheduler_store=scheduler_store,
+            model=model,
+            fallback_models=fallback_models,
+            exit_stack=resources,
+        )
+        return tool_infos(settings, tools=tools), runtime
+
+
 @tools_app.command("list")
 def tools_list(
     config_dir: ConfigDir = None,
@@ -739,31 +775,7 @@ def tools_list(
     """列出 Agent 实际装载的工具（默认包含 MCP 拉取到的那些）。"""
     settings = _load(config_dir)
 
-    async def _collect() -> tuple[list[Any], McpRuntime | None, Database | None]:
-        scheduler_store, database = await _open_scheduler_store(settings)
-        if no_mcp:
-            return build_tools(settings, scheduler_store=scheduler_store), None, database
-        runtime = McpRuntime(settings)
-        mcp_tools = await runtime.start()
-        return (
-            build_tools(
-                settings,
-                extra=mcp_tools,
-                extra_source="mcp",
-                scheduler_store=scheduler_store,
-            ),
-            runtime,
-            database,
-        )
-
-    tools, runtime, database = run_async(_collect())
-    try:
-        infos = tool_infos(settings, tools=tools)
-    finally:
-        if runtime is not None:
-            run_async(runtime.stop())
-        if database is not None:
-            run_async(database.dispose())
+    infos, runtime = run_async(_collect_tool_infos(settings, no_mcp=no_mcp))
 
     table = Table(title=f"工具（{len(infos)}）")
     table.add_column("名称", style="bold")
@@ -818,7 +830,8 @@ def tools_show(
 ) -> None:
     """显示单个工具的完整信息。"""
     settings = _load(config_dir)
-    infos = {info.name: info for info in tool_infos(settings)}
+    collected, _ = run_async(_collect_tool_infos(settings))
+    infos = {info.name: info for info in collected}
     info = infos.get(name)
     if info is None:
         err_console.print(f"[red]没有名为 {name!r} 的工具。[/red]可用：{', '.join(sorted(infos))}")
@@ -956,7 +969,7 @@ def config_check(config_dir: ConfigDir = None, model: ModelOption = None) -> Non
 
     spec = parse_spec(model or settings.app.model.primary)
     hint = credential_hint(spec)
-    if hint and not has_credential(settings.secrets, spec):
+    if hint and not settings.model_api_key(spec.provider):
         problems.append(("warn", f"{hint[1]}（或改用 --model scripted:demo 离线体验）"))
 
     feishu = settings.app.channels.feishu

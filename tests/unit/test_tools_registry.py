@@ -24,6 +24,7 @@ from doudou.tools.registry import (
 DEFAULT_TOOLS = [
     "workspace_read",
     "workspace_list",
+    "workspace_search",
     "workspace_write",
     "workspace_edit",
     "workspace_delete",

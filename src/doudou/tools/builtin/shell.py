@@ -52,10 +52,10 @@ def shell_dialect() -> tuple[str, str]:
     if sys.platform == "win32":
         return (
             "cmd.exe",
-            "使用 CMD 语法，例如 `dir /a`、`findstr`、`git status`。"
+            "使用 CMD 语法（如 `where`、`git status`、`pytest`），不要用 POSIX 语法。"
             "即使从 PowerShell 启动 Doudou，也按 CMD 语法构造命令。",
         )
-    return "/bin/sh", "使用 POSIX sh 语法，例如 `ls -la`、`grep`、`git status`。"
+    return "/bin/sh", "使用 POSIX sh 语法（如 `which`、`git status`、`pytest`），不要用 CMD 语法。"
 
 
 def missing_requirement(settings: Settings) -> str | None:
@@ -107,9 +107,10 @@ def build_tools(settings: Settings) -> Sequence[BaseTool]:
         Returns:
             退出码与输出（stdout / stderr 合并，超长会截断）。
 
-        只在确实需要操作系统能力时使用（跑测试、查文件、调 CLI）。
-        命令会先请用户确认；**不要**用它做能用其它工具完成的事
-        （读写工作区文件用 workspace_*，取时间用 now）。
+        只在确实需要操作系统能力时使用（跑测试、构建、git 操作、调外部 CLI）。
+        命令会先请用户确认；**不要**用它替代已有专用工具：
+        列工作区目录用 workspace_list，搜代码/文本用 workspace_search，
+        读/写/改工作区文件用 workspace_read / workspace_write / workspace_edit，取时间用 now。
         """
         if not command.strip():
             raise ShellError("命令不能为空。")

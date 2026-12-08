@@ -246,8 +246,8 @@ async def test_shell_exec_terminates_subprocess_on_cancellation(
 @pytest.mark.parametrize(
     ("platform", "shell_name", "example", "foreign_example"),
     [
-        ("win32", "cmd.exe", "dir /a", "ls -la"),
-        ("linux", "/bin/sh", "ls -la", "dir /a"),
+        ("win32", "cmd.exe", "where", "which"),
+        ("linux", "/bin/sh", "which", "where"),
     ],
 )
 def test_shell_tool_schema_uses_host_command_syntax(

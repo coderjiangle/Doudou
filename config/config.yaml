@@ -66,6 +66,8 @@ agent:
     browser_type: false
     browser_press_key: false
     browser_close_tab: false
+    # 长期记忆维护免逐次确认，便于日常顺手记录身份与偏好并淘汰旧条目
+    remember: false
   max_steps: 20                # ReAct 循环单次运行的最大步数（模型往返次数）
   max_tool_calls_per_step: 8
   # 多轮防人设漂移：每隔 N 轮用户消息（及摘要压缩后）在用户消息后固化一次锚点并落库，
@@ -143,6 +145,7 @@ agent:
       tools:
         - workspace_read
         - workspace_list
+        - workspace_search
         - workspace_write
         - workspace_edit
         - shell_exec

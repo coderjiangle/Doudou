@@ -40,29 +40,40 @@ def build_tools(
     target = memory.target
 
     @tool
-    def remember(fact: str) -> str:
-        """把一条关于用户的长期事实记下来。
+    def remember(fact: str, replace: list[str] | None = None) -> str:
+        """把一条关于用户的长期事实记入长期记忆，并可淘汰同类的旧记录。
 
         Args:
-            fact: 要记住的事实，一句话。例如「用户偏好中文回复」
-                「用户在做 Doudou 这个项目」。
+            fact: 要记住的新事实，一句话。例如「当前用户身份是乐哥，希望被称呼为乐哥」
+                「用户偏好中文回复」「用户在做 Doudou 这个项目」。
+            replace: 可选，需要从 ``## 助手记录`` 中淘汰的旧条目原句或关键片段列表
+                （每项至少 2 个字）。调用前**必须先核对**系统提示词里的 ``## 长期记忆``：
+                若存在与新事实同类冲突或已过时的旧记录（例如之前记的是「爸爸」，
+                现在改为「乐哥」；或常驻城市、偏好变更），把旧条目放入本列表，
+                工具会先删除旧条目再写入新事实。
 
         Returns:
-            写入结果。
+            写入结果与已淘汰的旧记录清单。
 
-        只记录**跨会话仍然成立**的偏好与事实（习惯、称谓、长期项目）。
-        不要记录本次对话的临时信息、也不要记录你已经能从工具查到的东西 ——
-        记忆每轮都会带进提示词，写多了会一直占着上下文。
+        适用场景：当用户透露或变更身份/称呼、职业背景、长期项目、沟通偏好或明确要求记住某事时，
+        **应主动调用本工具**，不要只口头答应。不要记录一次性临时任务、密码或密钥。
         """
-        try:
-            written = memory.append(fact)
-        except ValueError as exc:
-            raise ValueError(str(exc)) from exc
-        return (
-            f"已记住：{written}\n（写入 {target}；本轮后续对话已生效）"
-            if target
-            else f"已记住：{written}"
-        )
+        result = memory.record(fact, replace=replace or ())
+        lines = [f"已记住：{result.written}"]
+        if result.removed:
+            lines.append(f"已淘汰 {len(result.removed)} 条旧记录：")
+            lines.extend(result.removed)
+        elif result.deduped:
+            lines.append("（已去重并刷新日期）")
+        if result.unmatched_replace:
+            joined = "、".join(repr(item) for item in result.unmatched_replace)
+            lines.append(
+                "提示：以下待淘汰项未匹配到 ## 助手记录 中的旧条目"
+                f"（可能已删除或位于只读区）：{joined}"
+            )
+        if target:
+            lines.append(f"（写入 {target}；本轮后续对话已生效）")
+        return "\n".join(lines)
 
     annotate(remember, group=GROUP, side_effects=True)
     return [remember]

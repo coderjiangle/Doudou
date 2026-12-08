@@ -551,49 +551,98 @@ def test_memory_missing_file_is_not_an_error(memory_settings, tmp_path: Path) ->
     assert store.load().empty is True
 
 
-def test_memory_append_creates_file(memory_settings, tmp_path: Path) -> None:
+def test_memory_record_creates_file(memory_settings, tmp_path: Path) -> None:
     store = MemoryStore(memory_settings())
 
-    written = store.append("用户偏好中文回复")
+    result = store.record("用户偏好中文回复")
 
-    assert written == "用户偏好中文回复"
+    assert result.written == "用户偏好中文回复"
+    assert result.removed == ()
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "用户偏好中文回复" in text
 
 
-def test_memory_append_does_not_lose_existing_content(memory_settings, tmp_path: Path) -> None:
-    """只追加不重写：记忆文件是人也会编辑的文本。"""
+def test_memory_record_does_not_lose_existing_content(memory_settings, tmp_path: Path) -> None:
+    """目标小节外的手写内容必须完整保留。"""
     (tmp_path / "AGENTS.md").write_text("用户手写的内容\n", encoding="utf-8")
     store = MemoryStore(memory_settings())
 
-    store.append("助手补的一条")
+    store.record("助手补的一条")
 
     text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "用户手写的内容" in text
     assert "助手补的一条" in text
 
 
-def test_memory_append_without_files_raises(memory_settings) -> None:
+def test_memory_record_replaces_conflicting_entries_only_in_section(
+    memory_settings, tmp_path: Path
+) -> None:
+    """更新身份时淘汰 ## 助手记录 中的旧条目，不波及其他小节与无关条目。"""
+    (tmp_path / "AGENTS.md").write_text(
+        "# 手写笔记\n"
+        "- 爸爸喜欢钓鱼\n\n"
+        "## 助手记录\n"
+        "- 当前用户身份是爸爸（2026-12-07）\n"
+        "- 用户偏好中文回复（2026-12-07）\n\n"
+        "## 其他手写小节\n"
+        "- 爸爸的生日在冬天\n",
+        encoding="utf-8",
+    )
+    store = MemoryStore(memory_settings())
+
+    result = store.record("当前用户身份是乐哥", replace=["当前用户身份是爸爸"])
+
+    assert result.written == "当前用户身份是乐哥"
+    assert result.removed == ("- 当前用户身份是爸爸（2026-12-07）",)
+    assert result.unmatched_replace == ()
+
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "当前用户身份是爸爸" not in text
+    assert "当前用户身份是乐哥" in text
+    assert "用户偏好中文回复" in text
+    # 手写区内容原样保留
+    assert "- 爸爸喜欢钓鱼" in text
+    assert "- 爸爸的生日在冬天" in text
+
+
+def test_memory_record_dedupes_and_guards_short_replace(memory_settings, tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text(
+        "## 助手记录\n- 用户偏好中文回复（2026-10-01）\n",
+        encoding="utf-8",
+    )
+    store = MemoryStore(memory_settings())
+
+    dedup = store.record("用户偏好中文回复")
+    assert dedup.deduped is True
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8").count("用户偏好中文回复") == 1
+
+    short = store.record("另一条偏好", replace=["用", "不存在的旧条目"])
+    assert short.removed == ()
+    assert short.unmatched_replace == ("用", "不存在的旧条目")
+    assert "用户偏好中文回复" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+
+
+def test_memory_record_without_files_raises(memory_settings) -> None:
     store = MemoryStore(memory_settings(files=[]))
 
     with pytest.raises(ValueError, match="没有配置记忆文件"):
-        store.append("x")
+        store.record("x")
 
 
-def test_memory_append_rejects_empty(memory_settings) -> None:
+def test_memory_record_rejects_empty(memory_settings) -> None:
     store = MemoryStore(memory_settings())
 
     with pytest.raises(ValueError, match="为空"):
-        store.append("   ")
+        store.record("   ")
 
 
-def test_memory_append_fires_change_callback(memory_settings) -> None:
+def test_memory_record_fires_change_callback(memory_settings) -> None:
     """回写后必须让 Agent 换提示词，否则用户会看到「它说记住了但不知道」。"""
     store = MemoryStore(memory_settings())
     fired: list[int] = []
     store.on_change(lambda: fired.append(1))
 
-    store.append("一条事实")
+    store.record("一条事实")
 
     assert fired == [1]
 
@@ -605,7 +654,7 @@ def test_memory_callback_failure_is_swallowed(memory_settings) -> None:
         raise RuntimeError("回调挂了")
 
     store.on_change(boom)
-    store.append("一条事实")  # 文件已经写成功，不该因为回调失败而报错
+    store.record("一条事实")  # 文件已经写成功，不该因为回调失败而报错
 
 
 def test_memory_enters_system_prompt(memory_settings) -> None:
@@ -674,3 +723,24 @@ def test_remember_tool_writes_and_refreshes_prompt(memory_settings, monkeypatch)
     assert "用户在做 Doudou 这个项目" in bundle.system_prompt
     assert bundle.agent.system_prompt == bundle.system_prompt
     assert len(reads) == 1
+
+
+def test_remember_tool_replaces_old_identity_and_refreshes_prompt(memory_settings) -> None:
+    """端到端：昨天记的是爸爸，今天改为乐哥 → 旧身份从文件与提示词同步淘汰。"""
+    from doudou.agent.factory import build_agent
+
+    settings = memory_settings()
+    settings.memory_paths[0].write_text(
+        "## 助手记录\n- 当前用户身份是爸爸（2026-12-07）\n",
+        encoding="utf-8",
+    )
+    bundle = build_agent(settings, model=ScriptedChatModel(steps=[]))
+    remember = next(tool for tool in bundle.tools if tool.name == "remember")
+    assert "当前用户身份是爸爸" in bundle.system_prompt
+
+    result = remember.invoke({"fact": "当前用户身份是乐哥", "replace": ["当前用户身份是爸爸"]})
+
+    assert "已记住：当前用户身份是乐哥" in result
+    assert "已淘汰 1 条旧记录" in result
+    assert "当前用户身份是爸爸" not in bundle.system_prompt
+    assert "当前用户身份是乐哥" in bundle.system_prompt

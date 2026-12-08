@@ -54,7 +54,9 @@ agent:
   # 手工覆盖「哪些工具需要人工确认」。通常不需要写 ——
   # 工具自己用 `side_effects=True` 声明（写文件、执行命令都会自动被拦）。
   # 这里只在两处有用：**关掉**某个工具的确认，或**额外加上**一个。
-  interrupt_on: {}
+  interrupt_on:
+    # 长期记忆维护免逐次确认，便于日常顺手记录身份与偏好并淘汰旧条目
+    remember: false
   # workspace_delete: false   # 例如：删除也信任它（不推荐）
   # shell_exec: true          # 默认已由 side_effects 覆盖，写在这里只是显式化
   # 单次运行的步数上限，防止死循环
@@ -117,6 +119,7 @@ agent:
       tools:
         - workspace_read
         - workspace_list
+        - workspace_search
         - workspace_write
         - workspace_edit
         - shell_exec

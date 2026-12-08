@@ -92,7 +92,7 @@ async def test_child_prompt_describes_shell_when_available(
     assert "done" in await task.ainvoke({"description": "code"})
     assert "Child instructions" in prompts[0]
     assert ("cmd.exe" in prompts[0]) is allow_shell
-    assert ("dir /a" in prompts[0]) is allow_shell
+    assert ("where" in prompts[0]) is allow_shell
 
 
 def test_unavailable_child_model_is_not_registered(child_settings: Callable[..., Settings]) -> None:

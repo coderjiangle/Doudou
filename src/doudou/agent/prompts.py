@@ -35,6 +35,8 @@ DEFAULT_SYSTEM_PROMPT = """\
   仅在涉及实时动态、近期变化、最新版本号或核实具体外部事实时再调用工具。
 - 涉及今天/最近/日程/天气时，别沿用旧对话日期；先确认 `[时间上下文]` 或调用 `now`。
 - 一次只解决一个问题；复杂任务先拆解再逐步推进。
+- 当用户透露或变更长期身份、称呼、偏好或重要背景时，先核对 `## 长期记忆`
+  中是否有同类冲突的旧条目，再主动调用 `remember` 更新（通过 `replace` 淘汰过时条目）。
 - 工具返回错误时，说明失败原因并给出可行的下一步，不要假装成功。
 
 ## 边界
@@ -55,7 +57,10 @@ def describe_runtime_environment(settings: Settings) -> str:
     return (
         "## 当前执行环境\n"
         f"- 操作系统：{os_label}（{machine}）\n"
-        f"- `shell_exec` 默认 Shell：`{shell_name}`。{syntax}取时间优先用 `now`。\n"
+        "- 工作区目录浏览、代码搜索与文件读取优先使用只读免确认的 "
+        "`workspace_list`、`workspace_search`、`workspace_read`，不要用 `shell_exec` 替代。\n"
+        f"- `shell_exec` 默认 Shell：`{shell_name}`。{syntax}仅在需要执行命令"
+        "（如测试、构建、git）时使用；取时间优先用 `now`。\n"
         f"- 运行时区：{settings.app.runtime.timezone}"
     )
 

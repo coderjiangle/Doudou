@@ -34,3 +34,10 @@ description: 使用 Google Chrome 上网、搜索信息与控制音视频播放�
   - 视频打开后调用 `browser_media_control(action="status")` 确认已在播放；若处于暂停或静音状态，补调 `play` / `unmute`。
 - **YouTube**：
   - 搜索直达：`https://www.youtube.com/results?search_query=<关键词>`
+
+## 网页评论与发帖（知乎 / B 站 / 论坛等）
+
+1. **先展开评论区**：如果页面上只看到「N 条评论」按钮或折叠的「写下你的评论…」占位框，先调用 `browser_click` 点开它。
+2. **等待并读取最新元素**：弹窗或评论编辑器异步加载时，调用 `browser_read_page(filter_text="评论", wait_seconds=1.2)`；`browser_read_page` 会优先列出打开的弹窗与当前视口内的元素（含 `<div contenteditable>` 富文本评论框和 Shadow DOM 评论区）。
+3. **输入时不要自动回车提交**：调用 `browser_type(target=<编号>, text="...", submit=False)`。知乎、B 站等富文本评论框里按回车通常只是换行，不是发布。
+4. **显式点击发布按钮**：输入完成后，用 `browser_read_page(filter_text="发布")`（或 `"评论"` / `"发送"`）确认按钮编号，再调用 `browser_click` 点击「发布 / 发送 / 回复」提交。

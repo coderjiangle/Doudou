@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -101,7 +102,7 @@ class BrowserBackend(Protocol):
 
     async def click(self, target: str) -> str: ...
 
-    async def type_text(self, target: str, text: str, *, submit: bool = True) -> str: ...
+    async def type_text(self, target: str, text: str, *, submit: bool = False) -> str: ...
 
     async def scroll(self, direction: str = "down", *, pages: float = 1.0) -> str: ...
 
@@ -474,7 +475,7 @@ class PlaywrightBrowserBackend:
                 return f"已点击 {target!r}，并自动切换到新标签页 [{idx}]：{title or switched.url}"
             return f"已点击 {target!r}。当前页面 [{idx}]：{title or '（无标题）'} — {switched.url}"
 
-    async def type_text(self, target: str, text: str, *, submit: bool = True) -> str:
+    async def type_text(self, target: str, text: str, *, submit: bool = False) -> str:
         cleaned = _strip_ref_brackets(target)
         if not cleaned:
             raise BrowserError("输入框目标不能为空，请传入元素编号、占位文字或 CSS 选择器。")
@@ -484,12 +485,21 @@ class PlaywrightBrowserBackend:
             pages_before = list(context.pages)
             locator = await _resolve_input_locator(page, cleaned)
             try:
-                await locator.click(timeout=self._timeout_ms)
-                await locator.fill(text, timeout=self._timeout_ms)
+                mode = await _type_into_locator(
+                    page,
+                    locator,
+                    text,
+                    timeout_ms=self._timeout_ms,
+                )
                 if submit:
-                    await locator.press("Enter", timeout=self._timeout_ms)
+                    await page.keyboard.press("Enter")
+            except BrowserError:
+                raise
             except Exception as exc:
-                raise BrowserError(f"向 {target!r} 输入内容失败：{exc}") from exc
+                raise BrowserError(
+                    f"向 {target!r} 输入内容失败：{exc}。"
+                    "建议先调用 browser_read_page 确认评论框/输入框已展开并获取最新编号。"
+                ) from exc
 
             if submit:
                 switched = await _wait_and_follow_new_tab(
@@ -504,9 +514,19 @@ class PlaywrightBrowserBackend:
 
             title = await _safe_title(switched)
             idx = _page_index(context, switched)
-            logger.info("tools.browser_type", target=cleaned, submit=submit, tab=idx)
-            action = "输入并提交" if submit else "输入"
-            return f"已向 {target!r} {action}。当前页面 [{idx}]：{title or switched.url}"
+            logger.info(
+                "tools.browser_type",
+                target=cleaned,
+                submit=submit,
+                mode=mode,
+                tab=idx,
+            )
+            if submit:
+                return f"已向 {target!r} 输入并提交。当前页面 [{idx}]：{title or switched.url}"
+            return (
+                f"已向 {target!r} 输入内容。当前页面 [{idx}]：{title or switched.url}\n"
+                "提示：如需发布评论或提交表单，请调用 browser_click 点击「发布 / 提交」按钮。"
+            )
 
     async def scroll(self, direction: str = "down", *, pages: float = 1.0) -> str:
         norm = direction.strip().lower()
@@ -686,18 +706,22 @@ def build_tools(
         return await runtime.close_tab(index)
 
     @tool
-    async def browser_read_page(filter_text: str = "") -> str:
+    async def browser_read_page(filter_text: str = "", wait_seconds: float = 0.0) -> str:
         """读取当前 Chrome 标签页的标题、播放器状态、可交互元素编号与正文摘要。
 
         Args:
-            filter_text: 可选过滤词。页面元素很多时传入关键词（如视频名、按钮文字），
+            filter_text: 可选过滤词。页面元素很多时传入关键词（如视频名、按钮文字、评论），
                 只列出包含该关键词的链接/按钮/输入框，大幅减少输出噪音。
+            wait_seconds: 可选等待秒数（0–10 秒），用于等待动态页面或评论弹窗渲染完成后再读取。
 
         Returns:
-            页面信息、播放器状态、带 ``[编号]`` 的可交互元素列表和正文文本。
+            页面信息、播放器状态、带 ``[编号]`` 的可交互元素列表（弹窗与当前视口内元素优先）
+            和正文文本。
 
-        每次需要点击页面按钮、在网页搜索框输入或查看网页内容前调用。
+        每次需要点击页面按钮、在网页输入框/评论框输入或查看网页内容前调用。
         """
+        if wait_seconds > 0:
+            await asyncio.sleep(min(float(wait_seconds), 10.0))
         return await runtime.read_page(filter_text=filter_text)
 
     @tool
@@ -714,14 +738,16 @@ def build_tools(
         return await runtime.click(target)
 
     @tool
-    async def browser_type(target: str, text: str, submit: bool = True) -> str:
-        """在当前 Chrome 页面的输入框里填入文字，并可选择自动按回车提交。
+    async def browser_type(target: str, text: str, submit: bool = False) -> str:
+        """在当前 Chrome 页面的输入框或评论框里填入文字（兼容富文本编辑器）。
 
         Args:
-            target: ``browser_read_page`` 返回的输入框编号（如 ``"1"``）、
-                占位文字或 CSS 选择器。
-            text: 要输入的文本内容。
-            submit: 填完后是否自动按 Enter 提交（默认 True，适合搜索框）。
+            target: 优先传 ``browser_read_page`` 返回的元素编号（如 ``"1"``），
+                也可以传占位文字、标签名或 CSS 选择器。
+            text: 要输入的文本内容（支持多行文本与富文本评论框）。
+            submit: 填完后是否自动按 Enter 提交（默认 False）。
+                搜索框需要回车搜索时传 ``True``；评论框/表单保持 ``False``，
+                输入后再用 ``browser_click`` 点击「发布 / 提交」按钮。
 
         Returns:
             输入后的页面标题与 URL。
@@ -907,6 +933,31 @@ async def _wait_and_follow_new_tab(
     return current
 
 
+_EDITABLE_DESCENDANT_SELECTOR = (
+    'textarea, input:not([type="hidden"]), '
+    '[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]'
+)
+
+
+async def _first_visible(locator: Locator, *, max_scan: int = 10) -> Locator | None:
+    """在匹配结果中返回第一个可见元素，避免命中隐藏的同名按钮/输入框导致超时。"""
+    try:
+        total = await locator.count()
+    except Exception:
+        return None
+    if total <= 0:
+        return None
+    for idx in range(min(total, max_scan)):
+        candidate = locator.nth(idx)
+        try:
+            if await candidate.is_visible():
+                return candidate
+        except Exception as exc:
+            logger.debug("tools.browser_visible_check_skip", index=idx, error=str(exc))
+            continue
+    return None
+
+
 async def _resolve_click_locator(page: Page, target: str) -> Locator:
     if target.isdigit():
         locator = page.locator(f'[data-doudou-ref="{target}"]').first
@@ -917,20 +968,26 @@ async def _resolve_click_locator(page: Page, target: str) -> Locator:
         )
 
     if target.startswith(("#", ".", "[")) or ">" in target:
-        css = page.locator(target).first
-        if await css.count() > 0:
+        css = await _first_visible(page.locator(target))
+        if css is not None:
             return css
 
     for role in ("button", "link"):
-        candidate = page.get_by_role(role, name=target).first
-        if await candidate.count() > 0:
+        candidate = await _first_visible(page.get_by_role(role, name=target))
+        if candidate is not None:
             return candidate
 
-    text_match = page.get_by_text(target, exact=False).first
-    if await text_match.count() > 0:
+    text_match = await _first_visible(page.get_by_text(target, exact=False))
+    if text_match is not None:
         return text_match
 
-    return page.locator(target).first
+    fallback = await _first_visible(page.locator(target))
+    if fallback is not None:
+        return fallback
+
+    raise BrowserError(
+        f"页面上没有找到匹配 {target!r} 的可见可点击元素，请先调用 browser_read_page 获取最新编号。"
+    )
 
 
 async def _resolve_input_locator(page: Page, target: str) -> Locator:
@@ -942,14 +999,94 @@ async def _resolve_input_locator(page: Page, target: str) -> Locator:
             f"页面上没有找到编号 [{target}] 的输入框，请先调用 browser_read_page 获取最新编号。"
         )
 
-    for candidate in (
-        page.get_by_placeholder(target, exact=False).first,
-        page.get_by_label(target, exact=False).first,
-        page.locator(target).first,
-    ):
-        if await candidate.count() > 0:
-            return candidate
-    return page.locator("input, textarea").first
+    quoted = json.dumps(target)
+    candidates: list[Locator] = [
+        page.get_by_placeholder(target, exact=False),
+        page.get_by_label(target, exact=False),
+        page.get_by_role("textbox", name=target),
+        page.get_by_role("searchbox", name=target),
+        page.locator(f"[data-placeholder*={quoted} i], [aria-placeholder*={quoted} i]"),
+    ]
+    if target.startswith(("#", ".", "[")) or ">" in target:
+        candidates.append(page.locator(target))
+
+    for locator in candidates:
+        visible = await _first_visible(locator)
+        if visible is not None:
+            return visible
+
+    raise BrowserError(
+        f"页面上没有找到匹配 {target!r} 的可见输入框。"
+        "请先调用 browser_read_page 获取最新元素编号"
+        "（如果评论框尚未展开，请先 browser_click 点击评论按钮或占位框）。"
+    )
+
+
+async def _insert_multiline_text(page: Page, text: str) -> None:
+    """通过 ``keyboard.insert_text`` 逐行输入文本，兼容中文与 Draft.js / Slate 富文本编辑器。
+
+    多行文本用 ``Shift+Enter`` 换行，避免按普通 ``Enter`` 误触发提交或打断编辑器焦点。
+    """
+    lines = text.splitlines()
+    if not lines:
+        return
+    for idx, line in enumerate(lines):
+        if idx > 0:
+            await page.keyboard.press("Shift+Enter")
+        if line:
+            await page.keyboard.insert_text(line)
+
+
+async def _type_into_locator(
+    page: Page,
+    locator: Locator,
+    text: str,
+    *,
+    timeout_ms: float,
+) -> str:
+    """向目标输入框输入文本：原生控件优先 ``fill``，富文本与动态挂载评论框走 ``insert_text``。"""
+    try:
+        await locator.scroll_into_view_if_needed(timeout=min(timeout_ms, 5000.0))
+    except Exception:
+        logger.debug("tools.browser_scroll_into_view_skip")
+
+    await locator.click(timeout=timeout_ms)
+    info = await locator.evaluate(_INSPECT_INPUT_JS)
+    kind = str(info.get("kind") or "other") if isinstance(info, dict) else "other"
+    editable = bool(info.get("editable")) if isinstance(info, dict) else False
+
+    if kind == "native" and editable:
+        try:
+            await locator.fill(text, timeout=timeout_ms)
+            return "fill"
+        except Exception as exc:
+            logger.debug("tools.browser_fill_fallback", error=str(exc))
+            await _insert_multiline_text(page, text)
+            return "insert_text"
+
+    if kind in {"contenteditable", "active_contenteditable", "active_native"} and editable:
+        await _insert_multiline_text(page, text)
+        return kind
+
+    # 知乎等平台点击占位框后需要短暂时间才会挂载并自动聚焦真正的编辑器。
+    await asyncio.sleep(0.25)
+    active_info = await page.evaluate(_INSPECT_ACTIVE_ELEMENT_JS)
+    if isinstance(active_info, dict) and active_info.get("editable"):
+        await _insert_multiline_text(page, text)
+        return str(active_info.get("kind") or "active_insert")
+
+    # 若目标是外层容器，尝试定位其内部可见的可编辑控件再输入。
+    nested = await _first_visible(locator.locator(_EDITABLE_DESCENDANT_SELECTOR))
+    if nested is not None:
+        await nested.click(timeout=timeout_ms)
+        await _insert_multiline_text(page, text)
+        return "nested_insert"
+
+    tag = str(info.get("tag") or "unknown") if isinstance(info, dict) else "unknown"
+    raise BrowserError(
+        f"点击目标（<{tag}>）后未能聚焦到可编辑输入框。"
+        "请先调用 browser_read_page(wait_seconds=1.0) 查看展开后的评论框编号再输入。"
+    )
 
 
 async def _try_click_fullscreen_button(page: Page) -> bool:
@@ -1031,11 +1168,16 @@ async def _set_cdp_window_state(context: BrowserContext, page: Page, *, state: s
 
 def _format_element_line(el: dict[str, Any]) -> str:
     ref = el.get("ref")
-    tag = el.get("tag", "")
+    tag = str(el.get("tag", ""))
+    editable = bool(el.get("editable"))
+    disabled = bool(el.get("disabled"))
     text = str(el.get("text") or "").strip()
     placeholder = str(el.get("placeholder") or "").strip()
     href = str(el.get("href") or "").strip()
-    parts = [f"[{ref}] <{tag}>"]
+    tag_label = f"{tag} contenteditable" if editable and tag not in {"input", "textarea"} else tag
+    parts = [f"[{ref}] <{tag_label}>"]
+    if disabled:
+        parts.append("[disabled]")
     if text:
         parts.append(f'"{truncate(text, 80)}"')
     if placeholder:
@@ -1067,73 +1209,207 @@ def _format_seconds(raw: Any) -> str:
 
 # --------------------------------------------------------------------------- 页面 JS 片段
 
-_READ_PAGE_JS = """
+_READ_PAGE_JS = r"""
 ({ filterText, maxElements }) => {
-  document.querySelectorAll('[data-doudou-ref]').forEach((el) => {
-    el.removeAttribute('data-doudou-ref');
-  });
+  const collectRoots = (root, out = []) => {
+    out.push(root);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let node = walker.nextNode();
+    while (node) {
+      if (node.shadowRoot) {
+        collectRoots(node.shadowRoot, out);
+      }
+      node = walker.nextNode();
+    }
+    return out;
+  };
+
+  const roots = collectRoots(document);
+  for (const root of roots) {
+    root.querySelectorAll('[data-doudou-ref]').forEach((el) => {
+      el.removeAttribute('data-doudou-ref');
+    });
+  }
+
+  const isInDialog = (el) => {
+    let cur = el;
+    while (cur) {
+      if (cur.nodeType === 1) {
+        const role = (cur.getAttribute('role') || '').toLowerCase();
+        const tag = (cur.tagName || '').toLowerCase();
+        const cls = typeof cur.className === 'string' ? cur.className : '';
+        if (
+          role === 'dialog'
+          || cur.getAttribute('aria-modal') === 'true'
+          || (tag === 'dialog' && cur.hasAttribute('open'))
+          || /\b(modal|dialog|drawer)\b/i.test(cls)
+        ) {
+          return true;
+        }
+      }
+      if (cur.parentElement) {
+        cur = cur.parentElement;
+      } else {
+        const root = cur.getRootNode ? cur.getRootNode() : null;
+        cur = root && root.host ? root.host : null;
+      }
+    }
+    return false;
+  };
 
   const query = (filterText || '').toLowerCase();
   const selector = [
     'a[href]',
     'button',
-    'input',
+    'input:not([type="hidden"])',
     'textarea',
     'select',
+    '[contenteditable=""]',
+    '[contenteditable="true"]',
+    '[contenteditable="plaintext-only"]',
     '[role="button"]',
     '[role="link"]',
     '[role="textbox"]',
     '[role="searchbox"]',
+    '[role="combobox"]',
   ].join(', ');
-  const nodes = Array.from(document.querySelectorAll(selector));
-  const elements = [];
-  let ref = 0;
 
-  for (const el of nodes) {
-    if (elements.length >= maxElements) break;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-      continue;
+  const seen = new Set();
+  const candidates = [];
+  const vw = window.innerWidth || 1280;
+  const vh = window.innerHeight || 800;
+
+  for (const root of roots) {
+    const nodes = Array.from(root.querySelectorAll(selector));
+    for (const el of nodes) {
+      if (candidates.length >= 1200) break;
+      if (seen.has(el)) continue;
+      seen.add(el);
+
+      if (el.isContentEditable && el.parentElement && el.parentElement.isContentEditable) {
+        continue;
+      }
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 1 || rect.height <= 1) continue;
+
+      const tag = el.tagName.toLowerCase();
+      const editable = Boolean(el.isContentEditable) || tag === 'input' || tag === 'textarea';
+      const disabled = Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
+      const label = (
+        el.innerText
+        || el.getAttribute('aria-label')
+        || el.getAttribute('title')
+        || el.value
+        || ''
+      );
+      const rawText = String(label).replace(/\s+/g, ' ').trim();
+      const placeholder = (
+        el.getAttribute('placeholder')
+        || el.getAttribute('data-placeholder')
+        || el.getAttribute('aria-placeholder')
+        || ''
+      ).trim();
+      const href = tag === 'a' ? (el.href || '') : '';
+
+      if (tag === 'a' && !rawText && !href) continue;
+      if (query) {
+        const hint = editable ? '输入框 评论' : '';
+        const hay = `${rawText} ${placeholder} ${href} ${hint}`.toLowerCase();
+        if (!hay.includes(query)) continue;
+      }
+
+      const inViewport = rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw;
+      const dialog = isInDialog(el);
+      const tier = dialog && inViewport ? 0 : inViewport ? 1 : dialog ? 2 : 3;
+      candidates.push({ el, tier, tag, editable, disabled, text: rawText, placeholder, href });
     }
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 1 || rect.height <= 1) continue;
-
-    const tag = el.tagName.toLowerCase();
-    const label = (
-      el.innerText
-      || el.getAttribute('aria-label')
-      || el.getAttribute('title')
-      || el.value
-      || ''
-    );
-    const rawText = label.replace(/\\s+/g, ' ').trim();
-    const placeholder = (el.getAttribute('placeholder') || '').trim();
-    const href = tag === 'a' ? (el.href || '') : '';
-
-    if (tag === 'a' && !rawText && !href) continue;
-    if (query) {
-      const hay = `${rawText} ${placeholder} ${href}`.toLowerCase();
-      if (!hay.includes(query)) continue;
-    }
-
-    ref += 1;
-    el.setAttribute('data-doudou-ref', String(ref));
-    elements.push({ ref, tag, text: rawText, placeholder, href });
   }
 
-  const media = Array.from(document.querySelectorAll('video, audio')).map((m) => ({
-    tag: m.tagName.toLowerCase(),
-    paused: m.paused,
-    ended: m.ended,
-    muted: m.muted,
-    volume: m.volume,
-    currentTime: Number.isFinite(m.currentTime) ? m.currentTime : 0,
-    duration: Number.isFinite(m.duration) ? m.duration : 0,
-  }));
+  candidates.sort((a, b) => a.tier - b.tier);
+  const selected = candidates.slice(0, maxElements);
+  const elements = [];
+  selected.forEach((item, index) => {
+    const ref = index + 1;
+    item.el.setAttribute('data-doudou-ref', String(ref));
+    elements.push({
+      ref,
+      tag: item.tag,
+      editable: item.editable,
+      disabled: item.disabled,
+      text: item.text,
+      placeholder: item.placeholder,
+      href: item.href,
+    });
+  });
+
+  const media = [];
+  for (const root of roots) {
+    for (const m of root.querySelectorAll('video, audio')) {
+      media.push({
+        tag: m.tagName.toLowerCase(),
+        paused: m.paused,
+        ended: m.ended,
+        muted: m.muted,
+        volume: m.volume,
+        currentTime: Number.isFinite(m.currentTime) ? m.currentTime : 0,
+        duration: Number.isFinite(m.duration) ? m.duration : 0,
+      });
+    }
+  }
 
   const rawBody = (document.body && document.body.innerText) ? document.body.innerText : '';
-  const text = rawBody.split('\\n').map((l) => l.trim()).filter(Boolean).join('\\n');
+  const text = rawBody.split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
   return { elements, media, text };
+}
+"""
+
+_INSPECT_INPUT_JS = r"""
+(el) => {
+  const tag = (el.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea') {
+    return { kind: 'native', tag, editable: !el.disabled && !el.readOnly };
+  }
+  if (el.isContentEditable) {
+    return { kind: 'contenteditable', tag, editable: true };
+  }
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  if (active && active !== document.body) {
+    const atag = (active.tagName || '').toLowerCase();
+    if (atag === 'input' || atag === 'textarea') {
+      return { kind: 'active_native', tag: atag, editable: !active.disabled && !active.readOnly };
+    }
+    if (active.isContentEditable) {
+      return { kind: 'active_contenteditable', tag: atag, editable: true };
+    }
+  }
+  return { kind: 'other', tag, editable: false };
+}
+"""
+
+_INSPECT_ACTIVE_ELEMENT_JS = r"""
+() => {
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  if (!active || active === document.body) {
+    return { kind: 'none', editable: false };
+  }
+  const tag = (active.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea') {
+    return { kind: 'active_native', tag, editable: !active.disabled && !active.readOnly };
+  }
+  if (active.isContentEditable) {
+    return { kind: 'active_contenteditable', tag, editable: true };
+  }
+  return { kind: 'other', tag, editable: false };
 }
 """
 

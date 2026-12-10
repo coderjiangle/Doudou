@@ -1,7 +1,7 @@
 # AGENTS.md
 
 本文件是**本仓库的项目约定**，面向 AI 编码助手（Claude Code / OpenCode / Cursor 等）。
-它由人维护，**不会**被 Doudou 读进系统提示词，也不会被 `remember` 回写。
+它由人维护，**不会**被 Doudou 读进系统提示词。
 
 Doudou **自己**的长期记忆在 [`config/AGENTS.md`](config/AGENTS.md)：那是给个人助手的
 偏好与事实，由 `remember` 追加。两者的读者不同 —— 编码助手的规范不该占个人助手
@@ -13,7 +13,7 @@ Doudou **自己**的长期记忆在 [`config/AGENTS.md`](config/AGENTS.md)：那
 
 Doudou 是一个个人助手 Agent。**内核是自研的 ReAct 循环**（`doudou.agent.react`），
 **不引入 deepagents / LangGraph**：Skill 渐进加载、上下文压缩与卸载、子 Agent 委派、
-人在回路这四件事都由本仓库自己实现。评估结论是收益不足以抵消「多一个必须跟随的框架」。
+人在回路这四件事都由本仓库自己实现。
 
 能力面：自定义 Tool、MCP server、Agent Skill、飞书通道（WebSocket 长连接），
 以及 FastAPI HTTP 服务。
@@ -98,6 +98,7 @@ Conventional Commits：`feat|fix|docs|refactor|test|chore|build|ci(scope): 描�
 每个 PR 需通过 `make lint` 与 `make test`。
 
 ## 通用规范
+
 1. 新的功能实现，要最小修改，不要擅自扩展功能。
 2. 删除旧功能，不止要删除对外入口代码，还要分析该功能的全链路，没有其他地方使用的代码，一定要删除。
 3. 除非开发人员要求，明确开发兼容代码，否则对功能修改的时候要删除对旧功能的支持，实在拿不准就向人类询问。

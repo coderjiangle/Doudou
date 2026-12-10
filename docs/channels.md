@@ -218,8 +218,7 @@ channels:
 
 - `--resume`：续接同 `--conversation` 上次的持久化会话（默认每次启动开新会话）；
 - `--thread <id>`：直接续接指定的历史会话 `thread_id`；
-- `--server <url>`：显式连向指定的 `doudou serve`；
-- `--local`：单进程本地运行，不拉起后台 `serve`。
+- `--server <url>`：显式连向指定的 `doudou serve`。
 
 交互内置命令：
 

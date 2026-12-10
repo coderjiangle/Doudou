@@ -186,12 +186,26 @@ async def test_router_failure_marks_failed() -> None:
 
 
 def test_creation_target_by_channel() -> None:
-    group = InboundMessage(channel="feishu", conversation_id="oc_g", text="x")
+    group = InboundMessage(
+        channel="feishu",
+        conversation_id="oc_g",
+        text="x",
+        raw={"chat_type": "group"},
+    )
+    feishu_p2p = InboundMessage(
+        channel="feishu",
+        conversation_id="oc_p",
+        text="x",
+        raw={"chat_type": "p2p"},
+    )
     cli = InboundMessage(channel="cli", conversation_id="local", text="x")
+    voice = InboundMessage(channel="voice", conversation_id="voice-local", text="x")
 
     assert creation_target(group) == ("feishu", "oc_g")
-    # CLI/Web 没有渠道会话 → 目标待解析
-    assert creation_target(cli) == ("feishu", None)
+    # 个人会话（飞书私聊 / CLI / Voice）统一归入 broadcast，触发时推给全部在线个人通道
+    assert creation_target(feishu_p2p) == ("broadcast", None)
+    assert creation_target(cli) == ("broadcast", None)
+    assert creation_target(voice) == ("broadcast", None)
 
 
 async def test_target_recorder_only_records_feishu_private() -> None:

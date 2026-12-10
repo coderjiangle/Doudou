@@ -297,6 +297,27 @@ async def test_conversation_id_binding_is_stable(settings_for_api: Settings) -> 
     assert first.json()["thread_id"] == second.json()["thread_id"]
 
 
+async def test_api_and_web_threads_use_clean_ids_without_fake_conversation_id(
+    settings_for_api: Settings,
+) -> None:
+    async with api_client(settings_for_api) as client:
+        first = await client.post("/api/v1/chat", json={"message": "你好", "channel": "web"})
+        thread_id = first.json()["thread_id"]
+        assert thread_id.startswith("web-") and len(thread_id) == len("web-") + 8
+
+        # 续聊传 thread_id 不应伪造 api-xxx 覆盖 conversation_id
+        second = await client.post(
+            "/api/v1/chat",
+            json={"message": "继续", "channel": "web", "thread_id": thread_id},
+        )
+        assert second.json()["thread_id"] == thread_id
+
+        detail = await client.get(f"/api/v1/threads/{thread_id}")
+        assert detail.status_code == 200
+        assert detail.json()["thread"]["channel"] == "web"
+        assert detail.json()["thread"]["conversation_id"] is None
+
+
 # --------------------------------------------------------------------------- SSE
 
 

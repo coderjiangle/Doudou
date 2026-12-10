@@ -51,7 +51,7 @@ class ScheduledTask:
         """给人看的投递目标描述。"""
         if self.conversation_id:
             return f"{self.channel}:{self.conversation_id}"
-        return f"{self.channel}:（自动解析私聊）"
+        return "所有在线个人通道（CLI / 语音 / 飞书私聊）"
 
     def as_dict(self) -> dict[str, Any]:
         return {

@@ -121,7 +121,7 @@ class AgentRunner:
             await self.store.ensure_thread(
                 request.thread_id,
                 channel=request.channel,
-                conversation_id=request.conversation_id,
+                conversation_id=request.conversation_id or None,
             )
             return request.thread_id
         return await self.store.resolve_thread(
@@ -137,7 +137,7 @@ class AgentRunner:
             "runner.thread_created",
             thread_id=thread_id,
             channel=channel,
-            conversation_id=conversation_id,
+            conversation_id=conversation_id or None,
         )
         return thread_id
 
@@ -348,7 +348,7 @@ class AgentRunner:
             resolved_thread,
             [user_message, *committed],
             channel=request.channel,
-            conversation_id=request.conversation_id,
+            conversation_id=request.conversation_id or None,
         )
         stored_info = await self.store.get_thread(resolved_thread)
         elapsed = perf_counter() - started

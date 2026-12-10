@@ -14,7 +14,7 @@ class RunRequest:
     """一次 Agent 运行的输入。"""
 
     text: str
-    conversation_id: str
+    conversation_id: str = ""
     channel: str = "cli"
     user_id: str | None = None
     #: 显式指定 thread；留空则由 :class:`~doudou.gateway.session.SessionStore` 映射。

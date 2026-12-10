@@ -140,13 +140,15 @@ class InMemoryHistoryStore:
     # ---------------------------------------------------------------- 线程
 
     async def resolve_thread(
-        self, conversation_id: str, *, channel: str = "cli", new: bool = False
+        self, conversation_id: str = "", *, channel: str = "cli", new: bool = False
     ) -> str:
-        if new:
+        if new or not conversation_id:
             thread_id = self.sessions.create(conversation_id, channel=channel)
         else:
             thread_id = self.sessions.get_or_create(conversation_id, channel=channel)
-        await self.ensure_thread(thread_id, channel=channel, conversation_id=conversation_id)
+        await self.ensure_thread(
+            thread_id, channel=channel, conversation_id=conversation_id or None
+        )
         return thread_id
 
     async def ensure_thread(

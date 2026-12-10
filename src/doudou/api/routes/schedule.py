@@ -34,8 +34,8 @@ async def list_scheduled(state: StateDep) -> ScheduledListResponse:
         backend="database" if state.database is not None else "memory",
         tasks=[ScheduledTaskOut.model_validate(task.as_dict()) for task in tasks],
         note=(
-            "任务不绑定会话：触发时按 channel/conversation_id 推送；"
-            "conversation_id 为 null 表示触发时解析飞书私聊（解析不到就跳过本次）。"
+            "群聊任务定向推回原群；个人任务（conversation_id 为 null）到点后"
+            "自动广播给当前所有在线个人通道（CLI / 语音 / 飞书私聊），全部离线则跳过本次。"
         ),
     )
 

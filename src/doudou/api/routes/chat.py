@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import uuid
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from typing import Any
@@ -52,16 +51,11 @@ def _to_request(payload: ChatRequest, *, stream: bool = False) -> RunRequest:
     会话归属的三种写法：
 
     * 传 ``thread_id`` —— 直接用这个会话（客户端自己记账）；
-    * 传 ``conversation_id`` —— 按渠道会话复用/分配，服务端持久绑定；
-    * 都不传 —— 本次请求自成一个新会话，会话 id 在响应里返回，
-      客户端下次带上它即可续聊。
+    * 传 ``conversation_id`` —— 按外部渠道会话复用/分配，服务端持久绑定；
+    * 都不传 —— 分配一个新的 ``<channel>-<随机>`` 会话，不写假 ``conversation_id``。
     """
-    if payload.thread_id or payload.conversation_id:
-        conversation_id = payload.conversation_id or f"api-{payload.thread_id}"
-        new_thread = payload.new_thread
-    else:
-        conversation_id = f"api-{uuid.uuid4().hex[:12]}"
-        new_thread = True
+    conversation_id = (payload.conversation_id or "").strip()
+    new_thread = payload.new_thread if (payload.thread_id or conversation_id) else True
 
     return RunRequest(
         text=payload.message,

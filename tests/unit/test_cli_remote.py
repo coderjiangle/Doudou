@@ -411,7 +411,7 @@ async def test_cli_channel_esc_interrupts_remote_sse_and_preserves_thread(
         interrupted = await channel.ask("第一问")
         assert not interrupted.ok
         assert interrupted.error == "运行已中断（Esc）"
-        assert channel._active_threads["local"] == "t-remote-esc"
+        assert channel._active_threads[""] == "t-remote-esc"
         assert "已按 Esc 中断本轮运行" in buf.getvalue()
 
         resumed = await channel.ask("第二问")

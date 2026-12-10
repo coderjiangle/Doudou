@@ -16,12 +16,11 @@ from doudou.observability.logging import get_logger
 logger = get_logger(__name__)
 
 _UNSAFE = re.compile(r"[^a-zA-Z0-9_-]+")
-_MAX_CONVERSATION_CHARS = 48
 
 
 @dataclass(slots=True)
 class SessionRecord:
-    """一个会话的映射记录。"""
+    """一个外部会话的映射记录。"""
 
     conversation_id: str
     channel: str
@@ -30,10 +29,11 @@ class SessionRecord:
 
 
 class SessionStore:
-    """把「通道会话标识」映射到「agent thread_id」。
+    """生成 ``thread_id`` 并维护「外部通道会话 → thread_id」的映射。
 
-    thread_id 采用 ``<channel>-<conversation>-<随机后缀>`` 的可读形式：
-    既能一眼看出归属，又保证 ``/new`` 后的新会话不会与旧会话共用历史。
+    ``thread_id`` 统一采用 ``<channel>-<8位随机>`` 的简洁形式（如 ``cli-a1b2c3d4``、
+    ``feishu-9f8e7d6c``）；只有传入了非空 ``conversation_id``（如飞书 ``chat_id``）
+    时才写入映射表，本地通道不产生无意义的假绑定。
     """
 
     def __init__(self, *, idle_timeout: float | None = None) -> None:
@@ -43,28 +43,34 @@ class SessionStore:
     # ---------------------------------------------------------------- 查询
 
     def get(self, conversation_id: str, *, channel: str = "cli") -> str | None:
+        if not conversation_id:
+            return None
         self._expire()
         record = self._records.get((channel, conversation_id))
         return record.thread_id if record else None
 
-    def get_or_create(self, conversation_id: str, *, channel: str = "cli") -> str:
-        """取已有 thread_id；不存在（或已过期）时创建。"""
+    def get_or_create(self, conversation_id: str = "", *, channel: str = "cli") -> str:
+        """取已有 thread_id；不存在、已过期或无外部会话标识时创建新 thread。"""
         existing = self.get(conversation_id, channel=channel)
         if existing is not None:
             return existing
         return self.create(conversation_id, channel=channel)
 
-    def create(self, conversation_id: str, *, channel: str = "cli") -> str:
-        """强制创建新 thread（``/new``）。"""
-        thread_id = self._make_thread_id(conversation_id, channel)
-        self._records[(channel, conversation_id)] = SessionRecord(
-            conversation_id=conversation_id,
-            channel=channel,
-            thread_id=thread_id,
-            created_at=monotonic(),
-        )
+    def create(self, conversation_id: str = "", *, channel: str = "cli") -> str:
+        """强制创建新 thread（``/new``）；仅当 ``conversation_id`` 非空时记录映射。"""
+        thread_id = self.make_thread_id(channel)
+        if conversation_id:
+            self._records[(channel, conversation_id)] = SessionRecord(
+                conversation_id=conversation_id,
+                channel=channel,
+                thread_id=thread_id,
+                created_at=monotonic(),
+            )
         logger.debug(
-            "session.created", channel=channel, conversation_id=conversation_id, thread_id=thread_id
+            "session.created",
+            channel=channel,
+            conversation_id=conversation_id or None,
+            thread_id=thread_id,
         )
         return thread_id
 
@@ -97,12 +103,10 @@ class SessionStore:
             del self._records[key]
 
     @staticmethod
-    def _make_thread_id(conversation_id: str, channel: str) -> str:
+    def make_thread_id(channel: str) -> str:
+        """统一生成 ``<channel>-<8位随机>`` 形式的 ``thread_id``。"""
         safe_channel = _UNSAFE.sub("-", channel).strip("-") or "channel"
-        safe_conversation = _UNSAFE.sub("-", conversation_id).strip("-")[:_MAX_CONVERSATION_CHARS]
         suffix = uuid.uuid4().hex[:8]
-        if safe_conversation:
-            return f"{safe_channel}-{safe_conversation}-{suffix}"
         return f"{safe_channel}-{suffix}"
 
 

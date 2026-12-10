@@ -393,10 +393,10 @@ async def test_cli_channel_threads_command_uses_inline_picker(
     channel = CliChannel(runner, stream=False, console=console)
 
     await channel.ask("第一条消息")
-    tid1 = channel._active_threads["local"]
-    await channel._handle_command("/new", conversation_id="local")
+    tid1 = channel._active_threads[""]
+    await channel._handle_command("/new", conversation_id="")
     await channel.ask("第二条消息")
-    tid2 = channel._active_threads["local"]
+    tid2 = channel._active_threads[""]
     assert tid1 != tid2
 
     seen: list[tuple[list[ThreadInfo], str | None, str]] = []
@@ -413,7 +413,7 @@ async def test_cli_channel_threads_command_uses_inline_picker(
     monkeypatch.setattr(channel, "_prompt_toolkit_available", lambda: True)
     monkeypatch.setattr("doudou.channels.cli_threads.select_thread_picker", fake_select)
 
-    keep_going = await channel._handle_command("/threads", conversation_id="local")
+    keep_going = await channel._handle_command("/threads", conversation_id="")
     assert keep_going is True
 
     threads, current, timezone_name = seen[0]
@@ -447,9 +447,9 @@ async def test_cli_channel_threads_command_cancel_keeps_thread(
     channel = CliChannel(runner, stream=False, console=console)
 
     await channel.ask("第一条消息")
-    await channel._handle_command("/new", conversation_id="local")
+    await channel._handle_command("/new", conversation_id="")
     await channel.ask("第二条消息")
-    tid2 = channel._active_threads["local"]
+    tid2 = channel._active_threads[""]
 
     monkeypatch.setattr(channel, "_prompt_toolkit_available", lambda: True)
     monkeypatch.setattr(
@@ -457,9 +457,9 @@ async def test_cli_channel_threads_command_cancel_keeps_thread(
         lambda _threads, *, current=None, timezone_name="UTC": None,
     )
 
-    assert await channel._handle_command("/threads", conversation_id="local") is True
+    assert await channel._handle_command("/threads", conversation_id="") is True
 
-    assert channel._active_threads["local"] == tid2
+    assert channel._active_threads[""] == tid2
     assert "已切换到会话" not in buf.getvalue()
 
 
@@ -506,7 +506,7 @@ async def test_reasoning_command_controls_subsequent_repl_turns(
     assert all(f"答案{index}" in output for index in range(1, 4))
     assert output.count("思考展示已开启") == 2
     assert output.count("思考展示已关闭") == 1
-    history = await runner.history(channel._active_threads["local"])
+    history = await runner.history(channel._active_threads[""])
     assert [m.content for m in history if isinstance(m, HumanMessage)] == [
         "问题1",
         "问题2",
@@ -835,7 +835,7 @@ async def test_cli_channel_esc_interrupts_stream_flushes_markdown_and_keeps_thre
     assert channel._state.live is None
     assert channel._state.status is None
 
-    tid = channel._active_threads["local"]
+    tid = channel._active_threads[""]
     assert tid
     history = await runner.history(tid)
     assert [str(msg.content) for msg in history] == ["第一轮问题"]
@@ -843,7 +843,7 @@ async def test_cli_channel_esc_interrupts_stream_flushes_markdown_and_keeps_thre
     escape_ready = False
     follow_up = await channel.ask("第二轮问题")
     assert follow_up.ok
-    assert channel._active_threads["local"] == tid
+    assert channel._active_threads[""] == tid
     assert "继续同一会话的答复" in buf.getvalue()
 
 
@@ -886,7 +886,7 @@ async def test_cli_channel_repl_recovers_on_esc_and_continues_same_thread(
     assert "已按 Esc 中断本轮运行" in rendered
     assert "第二轮顺利完成" in rendered
     assert "再见" in rendered
-    history = await runner.history(channel._active_threads["local"])
+    history = await runner.history(channel._active_threads[""])
     assert [str(msg.content) for msg in history] == ["先写长文", "改写短句", "第二轮顺利完成"]
 
 
@@ -1013,4 +1013,4 @@ async def test_cli_channel_esc_interrupts_non_stream_turn(settings: Settings) ->
     assert not result.ok
     assert result.error == "运行已中断（Esc）"
     assert "已按 Esc 中断本轮运行" in buf.getvalue()
-    assert channel._active_threads["local"]
+    assert channel._active_threads[""]

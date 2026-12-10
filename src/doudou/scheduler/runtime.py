@@ -11,16 +11,18 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from doudou.channels.base import Channel, EventSink, InboundMessage
+from doudou.agent.events import RunEvent
+from doudou.channels.base import Channel, EventSink, InboundMessage, OutboundMessage
+from doudou.channels.push import PushHub
 from doudou.gateway.router import MessageRouter
 from doudou.observability.logging import get_logger
 from doudou.observability.metrics import get_metrics
 from doudou.scheduler.store import SchedulerStore
-from doudou.scheduler.targets import resolve_delivery
+from doudou.scheduler.targets import PUSH_CHANNEL, is_broadcast_task
 from doudou.scheduler.triggers import next_fire_time
 from doudou.scheduler.types import ScheduledTask
 
@@ -57,6 +59,7 @@ class SchedulerRuntime:
         store: SchedulerStore,
         router: MessageRouter,
         channels: Sequence[Channel],
+        push_hub: PushHub | None = None,
         tick_seconds: float = 30.0,
         default_timezone: str = "UTC",
         owner_user_id: str | None = None,
@@ -68,6 +71,7 @@ class SchedulerRuntime:
         self.store = store
         self.router = router
         self.channels = {channel.name: channel for channel in channels}
+        self.push_hub = push_hub
         self.tick_seconds = max(1.0, tick_seconds)
         self.default_timezone = default_timezone
         self.owner_user_id = owner_user_id
@@ -167,37 +171,96 @@ class SchedulerRuntime:
 
     async def _fire(self, task: ScheduledTask, now: datetime) -> None:
         async with self._semaphore:
-            delivery = await resolve_delivery(self.store, task, owner_user_id=self.owner_user_id)
-            if delivery is None:
-                # 没有可推送目标 → 跳过整次触发（不跑模型）。
-                await self._record(task, now, status="skipped", error="没有可推送的目标")
-                self.stats.skipped += 1
-                get_metrics().incr("scheduler.skipped")
-                return
-            channel_name, conversation_id = delivery
-            sink = self.channels.get(channel_name)
-            if sink is None or not isinstance(sink, EventSink):
-                await self._record(task, now, status="skipped", error=f"通道 {channel_name} 未运行")
-                self.stats.skipped += 1
-                get_metrics().incr("scheduler.skipped")
-                logger.warning(
-                    "scheduler.channel_unavailable", task_id=task.task_id, channel=channel_name
+            if not is_broadcast_task(task):
+                assert task.conversation_id is not None
+                sink = self.channels.get(task.channel)
+                if sink is None or not isinstance(sink, EventSink):
+                    await self._record(
+                        task, now, status="skipped", error=f"通道 {task.channel} 未运行"
+                    )
+                    self.stats.skipped += 1
+                    get_metrics().incr("scheduler.skipped")
+                    logger.warning(
+                        "scheduler.channel_unavailable",
+                        task_id=task.task_id,
+                        channel=task.channel,
+                    )
+                    return
+                status, error = await self._dispatch(
+                    task,
+                    channel=task.channel,
+                    conversation_id=task.conversation_id,
+                    sink=sink,
+                    chat_type="group",
                 )
+                await self._record(task, now, status=status, error=error)
+                self.stats.fired += 1
+                get_metrics().incr("scheduler.fired")
                 return
-            status, error = await self._dispatch(task, conversation_id, sink)
+
+            # 个人任务：收集所有在线个人通道，仅执行 1 次模型后扇出推送。
+            feishu_sink: EventSink | None = None
+            feishu_conv: str | None = None
+            candidate_feishu = self.channels.get(PUSH_CHANNEL)
+            if isinstance(candidate_feishu, EventSink):
+                feishu_conv = await self.store.resolve_target(
+                    channel=PUSH_CHANNEL, owner_user_id=self.owner_user_id
+                )
+                if feishu_conv:
+                    feishu_sink = candidate_feishu
+
+            online_push = self.push_hub.online_channels() if self.push_hub is not None else []
+            if feishu_sink is None and not online_push:
+                # 全部通道均离线 → 跳过整次触发（不跑模型）。
+                await self._record(task, now, status="skipped", error="没有在线的可推送通道")
+                self.stats.skipped += 1
+                get_metrics().incr("scheduler.skipped")
+                return
+
+            if feishu_sink is not None and feishu_conv is not None:
+                run_channel, run_conversation = PUSH_CHANNEL, feishu_conv
+            elif "cli" in online_push:
+                run_channel, run_conversation = "cli", ""
+            else:
+                run_channel, run_conversation = online_push[0], ""
+
+            broadcast_sink: EventSink
+            if not online_push and feishu_sink is not None:
+                broadcast_sink = feishu_sink
+            else:
+                broadcast_sink = _BroadcastSink(
+                    task=task,
+                    primary_sink=feishu_sink,
+                    push_hub=self.push_hub,
+                    push_channels=online_push,
+                )
+
+            status, error = await self._dispatch(
+                task,
+                channel=run_channel,
+                conversation_id=run_conversation,
+                sink=broadcast_sink,
+                chat_type="p2p",
+            )
             await self._record(task, now, status=status, error=error)
             self.stats.fired += 1
             get_metrics().incr("scheduler.fired")
 
     async def _dispatch(
-        self, task: ScheduledTask, conversation_id: str, sink: EventSink
+        self,
+        task: ScheduledTask,
+        *,
+        channel: str,
+        conversation_id: str,
+        sink: EventSink,
+        chat_type: str = "p2p",
     ) -> tuple[str, str | None]:
         message = InboundMessage(
-            channel=task.channel,
+            channel=channel,
             conversation_id=conversation_id,
             text=_trigger_text(task),
             user_id=task.created_by,
-            raw={"scheduled": True, "task_id": task.task_id, "chat_type": "p2p"},
+            raw={"scheduled": True, "task_id": task.task_id, "chat_type": chat_type},
         )
         try:
             await asyncio.wait_for(
@@ -224,6 +287,75 @@ class SchedulerRuntime:
             status=status,
             error=error,
         )
+
+
+class _BroadcastSink:
+    """消费一次定时运行事件流：透传给常驻主通道（如飞书），并向在线客户端通道广播结果。"""
+
+    name = "broadcast"
+
+    def __init__(
+        self,
+        *,
+        task: ScheduledTask,
+        primary_sink: EventSink | None,
+        push_hub: PushHub | None,
+        push_channels: Sequence[str],
+    ) -> None:
+        self._task = task
+        self._primary_sink = primary_sink
+        self._push_hub = push_hub
+        self._push_channels = list(push_channels)
+
+    async def send(self, message: OutboundMessage) -> None:
+        if self._primary_sink is not None:
+            await self._primary_sink.send(message)
+        if self._push_hub is not None and self._push_channels and message.text.strip():
+            self._push_hub.broadcast(
+                source="scheduled",
+                title=self._task.name,
+                text=message.text.strip(),
+                task_id=self._task.task_id,
+                channels=self._push_channels,
+            )
+
+    async def deliver(self, message: InboundMessage, events: AsyncIterator[RunEvent]) -> None:
+        deltas: list[str] = []
+        final_text = ""
+        error_text: str | None = None
+        thread_id: str | None = None
+
+        async def _tee() -> AsyncIterator[RunEvent]:
+            nonlocal final_text, error_text, thread_id
+            async for event in events:
+                if event.thread_id:
+                    thread_id = event.thread_id
+                if event.type == "text_delta" and event.text:
+                    deltas.append(event.text)
+                elif event.type == "run_end" and event.text:
+                    final_text = event.text
+                elif event.type == "error" and event.text:
+                    error_text = event.text
+                yield event
+
+        if self._primary_sink is not None:
+            await self._primary_sink.deliver(message, _tee())
+        else:
+            async for _ in _tee():
+                pass
+
+        if self._push_hub is not None and self._push_channels:
+            body = (final_text or "".join(deltas)).strip()
+            if not body:
+                body = f"执行出错：{error_text}" if error_text else "（定时任务已完成，无文本输出）"
+            self._push_hub.broadcast(
+                source="scheduled",
+                title=self._task.name,
+                text=body,
+                task_id=self._task.task_id,
+                thread_id=thread_id,
+                channels=self._push_channels,
+            )
 
 
 def _trigger_text(task: ScheduledTask) -> str:

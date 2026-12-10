@@ -27,6 +27,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from doudou.agent.events import RunEvent
 from doudou.agent.react import ApprovalHook, RunResult, ToolApprovalRequest
+from doudou.channels.push import PushEvent
 from doudou.config.loader import Settings
 from doudou.gateway.history import ThreadInfo
 from doudou.gateway.schema import RunRequest
@@ -192,6 +193,7 @@ class RemoteAgentRunner:
         self._tool_count = 0
         self._threads: dict[tuple[str, str], str] = {}
         self._pending_new: set[tuple[str, str]] = set()
+        self._closed = False
 
     @property
     def model_label(self) -> str:
@@ -214,8 +216,41 @@ class RemoteAgentRunner:
                 self._tool_count = len(tools)
 
     async def aclose(self) -> None:
+        self._closed = True
         if self._owns_client:
             await self._client.aclose()
+
+    async def subscribe_push(
+        self, channel: str, *, reconnect_delay: float = 2.0
+    ) -> AsyncIterator[PushEvent]:
+        """订阅服务端主动推送流（SSE），支持瞬断自动重连。"""
+        while not self._closed:
+            try:
+                async with self._client.stream(
+                    "GET",
+                    f"{self.base_url}/push/stream",
+                    params={"channel": channel},
+                ) as response:
+                    if response.status_code >= 400:
+                        logger.warning(
+                            "remote.push_subscribe_rejected",
+                            channel=channel,
+                            status=response.status_code,
+                        )
+                        return
+                    async for event_name, data in _iter_sse_events(response.aiter_lines()):
+                        if event_name == "push":
+                            yield PushEvent.from_dict(data)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if self._closed:
+                    return
+                logger.debug("remote.push_reconnecting", channel=channel, error=str(exc))
+
+            if self._closed:
+                return
+            await asyncio.sleep(reconnect_delay)
 
     async def resolve_thread(self, request: RunRequest) -> str:
         if request.thread_id:

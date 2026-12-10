@@ -13,8 +13,10 @@ from typing import Any, Protocol
 import numpy as np
 import numpy.typing as npt
 from rich.console import Console
+from rich.markup import escape
 
 from doudou.agent.events import RunEvent
+from doudou.channels.push import PushEvent
 from doudou.channels.voice.audio import (
     INPUT_SAMPLE_RATE,
     VAD_WINDOW_SAMPLES,
@@ -32,6 +34,7 @@ from doudou.channels.voice.deepseek_speech import (
 from doudou.channels.voice.deps import ensure_voice_dependencies
 from doudou.channels.voice.detector import (
     CapturedUtterance,
+    DetectorState,
     KwsEngine,
     SherpaKwsEngine,
     SherpaVadEngine,
@@ -92,7 +95,7 @@ class VoiceAssistant:
         tts: TtsBackend | None = None,
         key_poller: Callable[[], bool] | None = None,
         console: Console | None = None,
-        conversation_id: str = "voice-local",
+        conversation_id: str = "",
     ) -> None:
         self.settings = settings
         self.config = settings.app.channels.voice
@@ -203,10 +206,50 @@ class VoiceAssistant:
 
         await self._mic.start()
         turns = 0
+        push_queue: asyncio.Queue[PushEvent] = asyncio.Queue()
+        push_task: asyncio.Task[None] | None = None
+        if callable(getattr(self.runner, "subscribe_push", None)):
+            push_task = asyncio.create_task(self._collect_pushes(push_queue))
+
+        mic_task: asyncio.Task[npt.NDArray[np.float32] | None] | None = None
+        push_get_task: asyncio.Task[PushEvent] | None = None
         try:
             while not self._stopped:
-                chunk = await self._mic.read_chunk()
+                # 仅在待机态播报主动推送，避免在用户刚说完唤醒词采集指令时打断说话。
+                if self._detector.state is DetectorState.IDLE and not push_queue.empty():
+                    event = push_queue.get_nowait()
+                    push_outcome = await self._handle_push(event)
+                    await self._finish_outcome(push_outcome)
+                    continue
+
+                if push_task is not None and self._detector.state is DetectorState.IDLE:
+                    if mic_task is None:
+                        mic_task = asyncio.create_task(self._mic.read_chunk())
+                    if push_get_task is None:
+                        push_get_task = asyncio.create_task(push_queue.get())
+                    done, _ = await asyncio.wait(
+                        {mic_task, push_get_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if push_get_task in done:
+                        event = push_get_task.result()
+                        push_get_task = None
+                        push_outcome = await self._handle_push(event)
+                        await self._finish_outcome(push_outcome)
+                        continue
+                    chunk = mic_task.result()
+                    mic_task = None
+                else:
+                    if mic_task is not None:
+                        chunk = await mic_task
+                        mic_task = None
+                    else:
+                        chunk = await self._mic.read_chunk()
+
                 if chunk is None:
+                    while not push_queue.empty() and not self._stopped:
+                        push_outcome = await self._handle_push(push_queue.get_nowait())
+                        await self._finish_outcome(push_outcome)
                     break
                 utterance = self._detector.feed(chunk)
                 if utterance is None:
@@ -220,15 +263,76 @@ class VoiceAssistant:
                 turns += 1
                 if max_turns is not None and turns >= max_turns:
                     break
-
-                if outcome.interrupted and outcome.wake_word:
-                    # 播报被唤醒词打断：直接进入指令采集态，免去再喊一遍唤醒词。
-                    self._mic.drain()
-                    self._detector.force_wake(outcome.wake_word)
-                else:
-                    await self._cooldown_and_flush()
+                await self._finish_outcome(outcome)
         finally:
+            for pending in (mic_task, push_get_task, push_task):
+                if pending is not None and not pending.done():
+                    pending.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await pending
             await self._mic.stop()
+
+    async def _finish_outcome(self, outcome: ResponseOutcome) -> None:
+        assert self._detector is not None
+        if outcome.interrupted and outcome.wake_word:
+            # 播报被唤醒词打断：直接进入指令采集态，免去再喊一遍唤醒词。
+            self._mic.drain()
+            self._detector.force_wake(outcome.wake_word)
+        else:
+            await self._cooldown_and_flush()
+
+    async def _collect_pushes(self, queue: asyncio.Queue[PushEvent]) -> None:
+        subscribe = getattr(self.runner, "subscribe_push", None)
+        if not callable(subscribe):
+            return
+        try:
+            async for event in subscribe(self.name):
+                if isinstance(event, PushEvent):
+                    await queue.put(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("voice.push_listener_stopped", error=str(exc))
+
+    async def _handle_push(self, event: PushEvent) -> ResponseOutcome:
+        """播报来自服务端的主动推送（定时任务 / 自主通知），支持中途打断。"""
+        if event.source == "scheduled" and event.title:
+            label = f"定时任务 · {event.title}"
+        else:
+            label = event.title or "主动通知"
+        body = event.text.strip()
+        self.console.print(f"\n[bold yellow]\\[{escape(label)}][/bold yellow]")
+        self.console.print(f"[bold magenta]豆豆 ›[/bold magenta] {body}")
+        if not body:
+            return ResponseOutcome(interrupted=False)
+        return await self._speak_static_with_barge_in(body)
+
+    async def _speak_static_with_barge_in(self, text: str) -> ResponseOutcome:
+        self._mic.drain()
+        if self._interrupt_kws is not None:
+            self._interrupt_kws.reset()
+        self._key_poller()
+
+        await self._speaker.start()
+        playback_task = asyncio.create_task(self._play_static_text(text))
+        if not self.config.barge_in_enabled:
+            await playback_task
+            return ResponseOutcome(interrupted=False)
+        return await self._monitor_barge_in(playback_task)
+
+    async def _play_static_text(self, text: str) -> None:
+        async def _single_chunk() -> AsyncIterator[str]:
+            yield text
+
+        try:
+            await self._tts.stream_synthesize(_single_chunk(), self._speaker.write_pcm)
+            await self._speaker.finish()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("voice.push_tts_failed", error=str(exc))
+            self.console.print(f"[yellow]推送语音播报失败（文字已展示）：{exc}[/yellow]")
+            await self._speaker.abort()
 
     def stop(self) -> None:
         self._stopped = True

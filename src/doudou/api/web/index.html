@@ -785,7 +785,7 @@
 
       const title = document.createElement("div");
       title.className = "t-title";
-      title.textContent = thread.conversation_id || thread.thread_id;
+      title.textContent = thread.preview || thread.conversation_id || thread.thread_id;
       title.title = thread.thread_id;
 
       const meta = document.createElement("div");
@@ -1504,7 +1504,7 @@
         method: "POST",
         headers: authHeaders(true),
         body: JSON.stringify({
-          message, images, thread_id: state.threadId || undefined,
+          message, images, channel: "web", thread_id: state.threadId || undefined,
           show_reasoning: el("showReasoning").checked,
         }),
         signal: state.controller.signal,

@@ -33,7 +33,13 @@ async def test_create_in_group_targets_that_group(settings: Settings) -> None:
     store = MemorySchedulerStore()
     create = _tools(settings, store)["schedule_create"]
     token = bind_inbound(
-        InboundMessage(channel="feishu", conversation_id="oc_group", user_id="ou_1", text="x")
+        InboundMessage(
+            channel="feishu",
+            conversation_id="oc_group",
+            user_id="ou_1",
+            text="x",
+            raw={"chat_type": "group"},
+        )
     )
     try:
         result = await _call(create, name="站会", prompt="提醒大家站会", kind="every", expr="1d")
@@ -47,7 +53,7 @@ async def test_create_in_group_targets_that_group(settings: Settings) -> None:
     assert tasks[0].channel == "feishu"
 
 
-async def test_create_in_cli_targets_feishu_private_later(settings: Settings) -> None:
+async def test_create_in_cli_targets_personal_broadcast(settings: Settings) -> None:
     store = MemorySchedulerStore()
     create = _tools(settings, store)["schedule_create"]
     token = bind_inbound(InboundMessage(channel="cli", conversation_id="local", text="x"))
@@ -57,8 +63,8 @@ async def test_create_in_cli_targets_feishu_private_later(settings: Settings) ->
         unbind_inbound(token)
 
     (task,) = await store.list_all()
-    assert task.channel == "feishu"
-    assert task.conversation_id is None  # 触发时再解析
+    assert task.channel == "broadcast"
+    assert task.conversation_id is None  # 触发时广播给全部在线个人通道
 
 
 async def test_create_rejects_bad_kind_and_expr(settings: Settings) -> None:

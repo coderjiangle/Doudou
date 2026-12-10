@@ -61,8 +61,8 @@ def test_help_lists_commands() -> None:
         assert command in output
 
 
-def test_chat_exit_stops_browser_driver(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """实际走 /exit，验证在创建驱动的事件循环中等待 stop() 完成。"""
+def test_ask_exit_stops_browser_driver(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """实际走单进程 ask 退出，验证在创建驱动的事件循环中等待 stop() 完成。"""
     monkeypatch.chdir(config_dir.parent)
     monkeypatch.setenv("DOUDOU_HOME", str(config_dir.parent))
     monkeypatch.setenv("DOUDOU_TOOLS_BROWSER_ENABLED", "true")
@@ -81,25 +81,40 @@ def test_chat_exit_stops_browser_driver(config_dir: Path, monkeypatch: pytest.Mo
         monkeypatch.setattr(backend, "_playwright", SimpleNamespace(stop=stop))
         return "test tab"
 
-    original_repl = CliChannel.repl
+    original_ask = CliChannel.ask
 
-    async def repl(channel: CliChannel, *, conversation_id: str) -> None:
+    async def ask_with_browser(
+        channel: CliChannel,
+        text: str,
+        *,
+        conversation_id: str = "local",
+        images: object = (),
+    ) -> object:
         tool = next(tool for tool in channel.runner.bundle.tools if tool.name == "browser_tabs")
         assert await tool.ainvoke({}) == "test tab"
-        await original_repl(channel, conversation_id=conversation_id)
+        return await original_ask(
+            channel,
+            text,
+            conversation_id=conversation_id,
+            images=images,  # type: ignore[arg-type]
+        )
 
     monkeypatch.setattr(browser.PlaywrightBrowserBackend, "list_tabs", list_tabs)
-    monkeypatch.setattr(CliChannel, "repl", repl)
+    monkeypatch.setattr(CliChannel, "ask", ask_with_browser)
     result = runner.invoke(
         app,
-        ["chat", "--local", "--model", "scripted:demo", "--config-dir", str(config_dir)],
-        input="/exit\n",
+        ["ask", "你好", "--model", "scripted:demo", "--config-dir", str(config_dir)],
     )
 
-    assert result.exit_code == 0
-    assert "再见。" in result.output
+    assert result.exit_code == 0, result.output
     assert len(started) == 1
     assert stopped == started
+
+
+@pytest.mark.parametrize("subcommand", ["chat", "voice"])
+def test_chat_and_voice_no_longer_accept_local_flag(subcommand: str) -> None:
+    result = runner.invoke(app, [subcommand, "--local"])
+    assert result.exit_code != 0
 
 
 def test_chat_ephemeral_serve_starts_replies_and_stops_on_exit(

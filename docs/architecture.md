@@ -8,9 +8,9 @@
 │  channels.feishu                     cli/{main,remote} (RemoteAgentRunner)│
 │  api/{app,routes} (/ui, /stats) ◀──▶ channels/{cli_channel,voice}        │
 └──────────────┬───────────────────────────┬──────────────────┬────────────┘
-               │ InboundMsg / RunRequest   │ (仅 --local /    │
-               │                           │  doudou ask 虚线 │
-               ▼                           │  直连 RunnerLike)│
+               │ InboundMsg / RunRequest   │ (仅 doudou ask   │
+               │                           │  单进程直连      │
+               ▼                           │  RunnerLike)     │
 ┌──────────────────────── gateway & scheduler ─────────────────────────────┐
 │  scheduler.runtime（定时轮询 → router.run_now → 通道推送）               │
 │  session（会话↔thread 映射）  bus（并发队列）                            │
@@ -55,7 +55,7 @@ run_start
 
 ### 2.1 入口层（Client / Serve 分离）
 
-`doudou chat` / `doudou threads` / `doudou voice` 与 `doudou serve` 之间通过 `RunnerLike` 协议解耦：默认以客户端进程运行（连向已在线的 `doudou serve`，或自动拉起随用随关的临时 `serve` 子进程，从而共享同一份持久化历史、MCP、定时任务与 `/stats` 统计）；仅传入 `--local` 或运行 `doudou ask` 时才走单进程本地直连。
+`doudou chat` / `doudou threads` / `doudou voice` 与 `doudou serve` 之间通过 `RunnerLike` 协议解耦：均以客户端进程运行（连向已在线的 `doudou serve`，或自动拉起随用随关的临时 `serve` 子进程，从而共享同一份持久化历史、MCP、定时任务与 `/stats` 统计）；仅一次性命令 `doudou ask` 走单进程本地直连。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -63,8 +63,8 @@ run_start
 | `channels.base` | 定义 `Channel` 协议：`start()` / `stop()` / 把外部消息归一化成 `InboundMessage` / `send(OutboundMessage)`。 |
 | `channels.registry` | 按配置实例化并启停通道。 |
 | `channels.feishu` | 飞书长连接接入，去重与卡片渲染。 |
-| `channels.cli_channel` | 终端交互，消费 `RunnerLike`；默认走 `RemoteAgentRunner` 连向 `serve`，`--local` / `ask` 走本地 `AgentRunner`。 |
-| `channels.voice` | `doudou voice` 启动常驻监听。本地唤醒断句 + DeepSeek ASR 转写后通过 `RunnerLike` 提交文本（默认走 `RemoteAgentRunner` → `serve`，`--local` 走本地 `AgentRunner`），回复文本增量经 DeepSeek WebSocket TTS 流式播报，支持打断。 |
+| `channels.cli_channel` | 终端交互，消费 `RunnerLike`；`chat` / `threads` 走 `RemoteAgentRunner` 连向 `serve`，一次性 `ask` 走本地 `AgentRunner`。 |
+| `channels.voice` | `doudou voice` 启动常驻监听。本地唤醒断句 + DeepSeek ASR 转写后通过 `RemoteAgentRunner` 连向 `serve` 提交文本，回复文本增量经 DeepSeek WebSocket TTS 流式播报，支持打断。 |
 | `api.app` | FastAPI 应用工厂：路由、中间件、异常处理、CORS，以及内置聊天页（`/`、`/ui`）与统计页（`/stats`）。 |
 | `api.lifespan` | 进程级单例（agent / 数据库 / MCP / 定时调度 / 审批中介）的创建与释放，中间件与日志在此初始化。 |
 | `api.deps` | 依赖注入：运行期状态、runner、Bearer 鉴权。 |

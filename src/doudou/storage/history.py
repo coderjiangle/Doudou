@@ -57,8 +57,17 @@ class SqlHistoryStore(HistoryStore):
     # ---------------------------------------------------------------- 线程
 
     async def resolve_thread(
-        self, conversation_id: str, *, channel: str = "cli", new: bool = False
+        self, conversation_id: str = "", *, channel: str = "cli", new: bool = False
     ) -> str:
+        if not conversation_id:
+            # 无外部会话标识（CLI / Voice / Web / API）：直接分配 <channel>-<随机>，不写绑定表。
+            thread_id = self.sessions.make_thread_id(channel)
+            async with self.database.session() as session:
+                await ThreadRepository(session).ensure(
+                    thread_id, channel=channel, conversation_id=None
+                )
+            return thread_id
+
         if not new:
             async with self.database.session() as session:
                 bound = await SessionBindingRepository(session).get(channel, conversation_id)
@@ -88,7 +97,7 @@ class SqlHistoryStore(HistoryStore):
     ) -> None:
         async with self.database.session() as session:
             await ThreadRepository(session).ensure(
-                thread_id, channel=channel, conversation_id=conversation_id
+                thread_id, channel=channel, conversation_id=conversation_id or None
             )
 
     # ---------------------------------------------------------------- 消息
@@ -111,7 +120,9 @@ class SqlHistoryStore(HistoryStore):
         async with self.database.session() as session:
             threads = ThreadRepository(session)
             repository = MessageRepository(session)
-            await threads.ensure(thread_id, channel=channel, conversation_id=conversation_id)
+            await threads.ensure(
+                thread_id, channel=channel, conversation_id=conversation_id or None
+            )
             for message in messages:
                 payload = _to_row_payload(message)
                 await repository.append(thread_id, **payload)

@@ -169,7 +169,7 @@ make lint / test / fmt                     # 代码规范、mypy --strict 与离
 
 > 矢量源文件：[`docs/assets/architecture.svg`](docs/assets/architecture.svg)。
 
-设计原则：**通道与 Agent 解耦**（编排集中在 `gateway`）、**能力可插拔**（工具 / MCP / Skill 配置驱动）、**Client / Serve 分离**（`chat` / `threads` / `voice` 默认复用 `doudou serve` 共享历史与能力，也支持 `--local` 单进程运行）。
+设计原则：**通道与 Agent 解耦**（编排集中在 `gateway`）、**能力可插拔**（工具 / MCP / Skill 配置驱动）、**Client / Serve 分离**（`chat` / `threads` / `voice` 统一经 `doudou serve` 共享历史与能力，仅一次性 `doudou ask` 单进程运行）。
 
 默认运行时目录位于 `~/.doudou`（可用 `DOUDOU_HOME` 覆盖）：
 

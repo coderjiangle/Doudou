@@ -21,7 +21,7 @@ from doudou.channels.base import current_inbound
 from doudou.config.loader import Settings
 from doudou.observability.logging import get_logger
 from doudou.scheduler.store import SchedulerStore
-from doudou.scheduler.targets import PUSH_CHANNEL, creation_target
+from doudou.scheduler.targets import BROADCAST_CHANNEL, creation_target
 from doudou.scheduler.triggers import (
     ScheduleError,
     describe,
@@ -61,8 +61,8 @@ def build_tools(
         """返回 ``(channel, conversation_id, created_by)``。"""
         inbound = current_inbound()
         if inbound is None:
-            # 没有渠道上下文（例如极少数直接调用）：退回「飞书私聊，触发时解析」。
-            return PUSH_CHANNEL, None, None
+            # 没有渠道上下文（例如极少数直接调用）：按个人广播任务处理。
+            return BROADCAST_CHANNEL, None, None
         channel, conversation_id = creation_target(inbound)
         return channel, conversation_id, inbound.user_id
 
@@ -86,7 +86,8 @@ def build_tools(
             创建结果（含任务 id 与下次触发时间）；失败时说明原因且不改任何状态。
 
         用户说「每天提醒我…」「半小时后提醒我…」这类**带时间**的诉求时使用。
-        投递目标由当前会话决定：群里建的任务推给那个群，私聊 / CLI / Web 建的任务推给飞书私聊。
+        投递规则：在飞书群里建的任务只推回该群；其余个人任务（私聊 / CLI / 语音 / Web）
+        到点后只跑一次模型，并广播推送给当前所有在线个人通道（CLI / 语音 / 飞书私聊）。
         """
         kind_value = (kind or "").strip().lower()
         if kind_value not in _KINDS:

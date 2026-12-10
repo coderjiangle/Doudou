@@ -169,7 +169,7 @@ make lint / test / fmt                     # ruff, mypy --strict & offline test 
 
 > Editable vector source: [`docs/assets/architecture.svg`](docs/assets/architecture.svg).
 
-Design principles: **channel/agent decoupling** (orchestration lives in `gateway`), **pluggable capabilities** (tools, MCP, and skills are config-driven), and **Client/Serve separation** (`chat` / `threads` / `voice` reuse `doudou serve` for shared history and capabilities, with `--local` single-process fallback).
+Design principles: **channel/agent decoupling** (orchestration lives in `gateway`), **pluggable capabilities** (tools, MCP, and skills are config-driven), and **Client/Serve separation** (`chat` / `threads` / `voice` connect to `doudou serve` for shared history and capabilities, while one-shot `doudou ask` runs in-process).
 
 Default runtime home is `~/.doudou` (override with `DOUDOU_HOME`):
 

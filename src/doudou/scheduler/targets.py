@@ -1,13 +1,10 @@
-"""投递目标：创建时定目标，触发时解析目标。
+"""投递目标：创建时定范围，触发时解析在线目标。
 
-规则（对应需求）：
+规则：
 
-* 在**飞书群**里建的任务 → 推给那个群；
-* 在**飞书私聊**里建的任务 → 推给那条私聊；
-* 在 **CLI / Web** 里建的任务 → 推给「飞书的私聊」，但**创建时不知道是哪条**，
-  因此触发时再解析（用户私聊过机器人就有绑定，否则没有可推送目标 → 跳过本次）。
-
-任务本身**不绑定任何会话**，所以这里只处理「渠道 + 会话」这一对投递坐标。
+* 在**飞书群**里建的任务 → 只推回那个群（防止串群泄密）；
+* 其余个人任务（**飞书私聊 / CLI / 语音 / Web**）→ 记为 ``broadcast``，到点时只跑一次模型，
+  再广播给当前所有在线个人通道（在线 CLI、在线语音、已绑定私聊的飞书）；若全部离线则跳过本次。
 """
 
 from __future__ import annotations
@@ -19,21 +16,33 @@ from doudou.scheduler.types import ScheduledTask
 
 logger = get_logger(__name__)
 
-#: CLI / Web 任务的默认推送渠道。个人助手的「私聊」就是飞书。
+#: 个人任务广播目标标识：到点后向所有在线个人通道扇出推送。
+BROADCAST_CHANNEL = "broadcast"
+#: 飞书通道名（用于群聊定向推送与私聊目标记录/解析）。
 PUSH_CHANNEL = "feishu"
 #: 飞书的私聊对话类型。
 P2P_CHAT_TYPES = ("p2p",)
 
 
+def is_group_chat(inbound: InboundMessage) -> bool:
+    """是否是群聊会话（群任务必须定向只推回原群，不参与个人广播）。"""
+    return str(inbound.raw.get("chat_type") or "").lower() == "group"
+
+
 def creation_target(inbound: InboundMessage) -> tuple[str, str | None]:
     """按创建者所在会话决定投递坐标 ``(channel, conversation_id)``。
 
-    飞书（群或私聊）直接用当前会话；其它渠道（CLI / Web）没有渠道会话，
-    返回 ``(feishu, None)`` —— 触发时再解析成飞书私聊。
+    飞书群聊定向返回 ``("feishu", chat_id)``；其余个人会话统一返回
+    ``("broadcast", None)``，触发时自动推送给全部在线个人通道。
     """
-    if inbound.channel == PUSH_CHANNEL:
+    if inbound.channel == PUSH_CHANNEL and is_group_chat(inbound):
         return PUSH_CHANNEL, inbound.conversation_id
-    return PUSH_CHANNEL, None
+    return BROADCAST_CHANNEL, None
+
+
+def is_broadcast_task(task: ScheduledTask) -> bool:
+    """是否是面向全部在线个人通道的广播任务（兼容旧库中 ``conversation_id=None`` 记录）。"""
+    return task.channel == BROADCAST_CHANNEL or not task.conversation_id
 
 
 def is_private_chat(inbound: InboundMessage) -> bool:
@@ -45,7 +54,7 @@ def is_private_chat(inbound: InboundMessage) -> bool:
 class TargetRecorder:
     """飞书私聊到达时记下「用户 → 那条私聊会话」的映射。
 
-    挂到 ``MessageRouter.on_inbound``：CLI / Web 建的任务将来就靠它找到投递目标。
+    挂到 ``MessageRouter.on_inbound``：个人广播任务触发时靠它定位飞书私聊投递目标。
     """
 
     def __init__(self, store: SchedulerStore) -> None:
@@ -72,26 +81,30 @@ class TargetRecorder:
 async def resolve_delivery(
     store: SchedulerStore, task: ScheduledTask, *, owner_user_id: str | None
 ) -> tuple[str, str] | None:
-    """解析一次触发该推到哪；解析不到返回 ``None``（调用方跳过本次）。"""
+    """解析单渠道投递坐标（群聊任务或飞书私聊）；解析不到返回 ``None``。"""
     if task.conversation_id:
         return task.channel, task.conversation_id
-    resolved = await store.resolve_target(channel=task.channel, owner_user_id=owner_user_id)
+    channel = PUSH_CHANNEL if task.channel == BROADCAST_CHANNEL else task.channel
+    resolved = await store.resolve_target(channel=channel, owner_user_id=owner_user_id)
     if not resolved:
         logger.info(
             "scheduler.target_unresolved",
             task_id=task.task_id,
-            channel=task.channel,
+            channel=channel,
             hint="没有可推送的私聊目标：让用户先私聊机器人，或配置 scheduler.owner_user_id",
         )
         return None
-    return task.channel, resolved
+    return channel, resolved
 
 
 __all__ = [
+    "BROADCAST_CHANNEL",
     "P2P_CHAT_TYPES",
     "PUSH_CHANNEL",
     "TargetRecorder",
     "creation_target",
+    "is_broadcast_task",
+    "is_group_chat",
     "is_private_chat",
     "resolve_delivery",
 ]

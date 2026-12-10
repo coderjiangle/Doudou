@@ -26,6 +26,7 @@ from doudou.agent.events import RunEvent
 from doudou.agent.messages import MAX_IMAGE_BYTES, MAX_IMAGES, ImageInput, message_preview
 from doudou.agent.react import ApprovalHook, RunResult, ToolApprovalRequest
 from doudou.channels.base import InboundMessage, OutboundMessage
+from doudou.channels.push import PushEvent
 from doudou.gateway.history import ThreadInfo, format_thread_time
 from doudou.gateway.runner import RunnerLike
 from doudou.gateway.schema import RunRequest
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-DEFAULT_CONVERSATION = "local"
+DEFAULT_CONVERSATION = ""
 MAX_TOOL_RESULT_CHARS = 300
 
 
@@ -406,6 +407,8 @@ class CliChannel:
         self._pending_images: list[_PendingImage] = []
         self._prompt_session: PromptSession[str] | None = None
         self._prompt_toolkit_disabled = False
+        self._busy = False
+        self._deferred_pushes: list[PushEvent] = []
 
     # ---------------------------------------------------------------- Channel 协议
 
@@ -579,6 +582,12 @@ class CliChannel:
             return await asyncio.to_thread(self.console.input, "[bold cyan]你 ›[/] ")
         try:
             session = self._get_prompt_session()
+            prompt_async = getattr(session, "prompt_async", None)
+            if callable(prompt_async):
+                from prompt_toolkit.patch_stdout import patch_stdout
+
+                with patch_stdout(raw=True):
+                    return str(await prompt_async())
             return await asyncio.to_thread(session.prompt)
         except EOFError:
             raise
@@ -590,32 +599,93 @@ class CliChannel:
             logger.warning("cli.prompt_toolkit_failed", error=str(exc))
             return await asyncio.to_thread(self.console.input, "[bold cyan]你 ›[/] ")
 
+    def _render_push_event(self, event: PushEvent) -> None:
+        """将服务端主动推送（定时任务 / 自主通知）渲染到终端。"""
+        if event.source == "scheduled" and event.title:
+            label = f"定时任务 · {event.title}"
+        else:
+            label = event.title or "主动通知"
+        self.console.print(f"\n[bold yellow]\\[{escape(label)}][/bold yellow]")
+        body = event.text.strip()
+        if self._should_render_markdown() and body:
+            self.console.print("[bold magenta]豆豆 ›[/bold magenta]")
+            self.console.print(Markdown(body))
+        else:
+            self.console.print("[bold magenta]豆豆 ›[/bold magenta] ", end="")
+            self.console.print(body, markup=False, highlight=False)
+        self.console.print()
+
+    def _flush_deferred_pushes(self) -> None:
+        while self._deferred_pushes:
+            self._render_push_event(self._deferred_pushes.pop(0))
+
+    async def _listen_push(self) -> None:
+        subscribe = getattr(self.runner, "subscribe_push", None)
+        if not callable(subscribe):
+            return
+        try:
+            async for event in subscribe(self.name):
+                if not isinstance(event, PushEvent):
+                    continue
+                if self._busy:
+                    self._deferred_pushes.append(event)
+                else:
+                    self._render_push_event(event)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("cli.push_listener_stopped", error=str(exc))
+
     async def repl(self, *, conversation_id: str = DEFAULT_CONVERSATION) -> None:
-        """交互式多轮对话循环。"""
+        """交互式多轮对话循环（连向 serve 时自动监听主动推送）。"""
         self._print_banner()
+        push_task: asyncio.Task[None] | None = None
+        if callable(getattr(self.runner, "subscribe_push", None)):
+            push_task = asyncio.create_task(self._listen_push())
 
-        while True:
-            try:
-                raw = await self._read_line()
-            except (EOFError, KeyboardInterrupt):
-                self.console.print()
-                break
-
-            text = raw.strip()
-            if text.startswith("/"):
-                if not await self._handle_command(text, conversation_id=conversation_id):
+        try:
+            while True:
+                self._flush_deferred_pushes()
+                try:
+                    raw = await self._read_line()
+                except (EOFError, KeyboardInterrupt):
+                    self.console.print()
                     break
-                continue
-            # 没有文字但已附加图片时允许直接回车发送纯图片消息。
-            if not text and not self._pending_images:
-                continue
 
-            images = tuple(item.image for item in self._pending_images)
-            result = await self.ask(text, conversation_id=conversation_id, images=images)
-            self._pending_images.clear()
-            if result.ok:
-                self.console.print(f"[dim]（{result.steps} 步，{_usage_text(result.usage)}）[/dim]")
-            self.console.print()
+                text = raw.strip()
+                if text.startswith("/"):
+                    self._busy = True
+                    try:
+                        keep_going = await self._handle_command(
+                            text, conversation_id=conversation_id
+                        )
+                    finally:
+                        self._busy = False
+                    if not keep_going:
+                        break
+                    continue
+                # 没有文字但已附加图片时允许直接回车发送纯图片消息。
+                if not text and not self._pending_images:
+                    continue
+
+                images = tuple(item.image for item in self._pending_images)
+                self._busy = True
+                try:
+                    result = await self.ask(text, conversation_id=conversation_id, images=images)
+                    self._pending_images.clear()
+                    if result.ok:
+                        self.console.print(
+                            f"[dim]（{result.steps} 步，{_usage_text(result.usage)}）[/dim]"
+                        )
+                    self.console.print()
+                finally:
+                    self._busy = False
+                    self._flush_deferred_pushes()
+        finally:
+            if push_task is not None:
+                push_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await push_task
 
         self.console.print("[dim]再见。[/dim]")
 
@@ -923,6 +993,8 @@ class CliChannel:
         if name == "/new":
             self._active_threads.pop(conversation_id, None)
             thread_id = await self.runner.start_new_thread(conversation_id, channel=self.name)
+            if thread_id and not thread_id.startswith("（"):
+                self._active_threads[conversation_id] = thread_id
             self.console.print(f"[green]已开启新会话[/green] [dim]{thread_id}[/dim]")
             return True
         if name == "/threads":

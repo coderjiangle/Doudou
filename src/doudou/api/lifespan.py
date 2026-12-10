@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from doudou.agent.approvals import ApprovalBroker
 from doudou.agent.factory import AgentBundle, build_agent
 from doudou.channels.base import Channel
+from doudou.channels.push import PushHub
 from doudou.channels.registry import build_enabled_channels, start_channels, stop_channels
 from doudou.config.loader import Settings, get_settings
 from doudou.gateway.bus import MessageBus
@@ -66,6 +67,8 @@ class AppState:
     scheduler: SchedulerRuntime | None = None
     #: 定时任务存储。即使轮询未启用也可能存在（``schedule_*`` 工具要用它）。
     scheduler_store: SchedulerStore | None = None
+    #: 服务端主动推送中心（向在线的 CLI / Voice 客户端广播定时任务与自主通知）。
+    push_hub: PushHub = field(default_factory=PushHub)
     started_at: float = field(default_factory=time.monotonic)
 
     @property
@@ -156,8 +159,11 @@ async def create_state(settings: Settings | None = None) -> AppState:
     # 飞书私聊到达时记下「用户 → 私聊会话」：CLI / Web 建的定时任务靠它找投递目标。
     router.on_inbound = TargetRecorder(scheduler_store).record
     channels = await start_channels(build_enabled_channels(resolved, router, broker=broker))
+    push_hub = PushHub()
 
-    scheduler = build_scheduler_runtime(resolved, scheduler_store, router, channels)
+    scheduler = build_scheduler_runtime(
+        resolved, scheduler_store, router, channels, push_hub=push_hub
+    )
     if scheduler is not None:
         await scheduler.start()
 
@@ -187,6 +193,7 @@ async def create_state(settings: Settings | None = None) -> AppState:
         observability=observability,
         scheduler=scheduler,
         scheduler_store=scheduler_store,
+        push_hub=push_hub,
     )
 
 
@@ -202,6 +209,8 @@ def build_scheduler_runtime(
     store: SchedulerStore,
     router: MessageRouter,
     channels: Sequence[Channel],
+    *,
+    push_hub: PushHub | None = None,
 ) -> SchedulerRuntime | None:
     """构造调度运行期；``scheduler.enabled=false`` 时返回 ``None``。"""
     config = settings.app.scheduler
@@ -212,6 +221,7 @@ def build_scheduler_runtime(
         store=store,
         router=router,
         channels=channels,
+        push_hub=push_hub,
         tick_seconds=config.tick_seconds,
         default_timezone=config.timezone or settings.app.runtime.timezone,
         owner_user_id=config.owner_user_id,
@@ -221,9 +231,10 @@ def build_scheduler_runtime(
 
 
 async def dispose_state(state: AppState) -> None:
-    """先停调度、通道和 bus，再关闭工具、MCP、观测与数据库。"""
+    """先停调度、推送流、通道和 bus，再关闭工具、MCP、观测与数据库。"""
     if state.scheduler is not None:
         await state.scheduler.stop()
+    state.push_hub.close()
     await stop_channels(state.channels)
     if state.bus is not None:
         await state.bus.stop()

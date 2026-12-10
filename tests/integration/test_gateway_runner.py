@@ -249,14 +249,22 @@ def test_session_store_isolates_by_channel() -> None:
     assert {record.channel for record in store.list_records()} == {"cli", "feishu"}
 
 
-def test_session_store_thread_id_is_readable() -> None:
+def test_session_store_thread_id_is_channel_plus_random() -> None:
     store = SessionStore()
 
-    thread_id = store.create("oc_abc123!@#")
+    thread_id = store.create("oc_abc123!@#", channel="feishu")
+    # 统一为 <channel>-<8位随机>，不再拼接 conversation_id
+    prefix, _, suffix = thread_id.partition("-")
+    assert prefix == "feishu"
+    assert len(suffix) == 8
+    assert all(ch in "0123456789abcdef" for ch in suffix)
+    assert store.get("oc_abc123!@#", channel="feishu") == thread_id
 
-    # 通道名 + 规范化后的会话 ID + 随机后缀；下划线保留（飞书 ID 里常见）
-    assert thread_id.startswith("cli-oc_abc123")
-    assert "!" not in thread_id and "@" not in thread_id and "#" not in thread_id
+    # 空 conversation_id 不写入映射表
+    ephemeral = store.create("", channel="cli")
+    assert ephemeral.startswith("cli-")
+    assert store.get("", channel="cli") is None
+    assert len(store.list_records()) == 1
 
 
 def test_session_store_get_missing_returns_none() -> None:

@@ -336,34 +336,29 @@ async def _run_chat_session(
     interactive: bool,
     render_markdown: bool,
     resume: bool,
-    local: bool,
     server_url: str | None,
     config_dir: Path | None,
 ) -> None:
-    if local:
-        prepared = await _prepare_channel(
-            settings,
-            model,
-            stream=stream,
-            interactive=interactive,
-            quiet=False,
-            render_markdown=render_markdown,
-        )
-    else:
-        prepared = await _prepare_remote_channel(
-            settings,
-            model,
-            config_dir=config_dir,
-            server_url=server_url,
-            stream=stream,
-            interactive=interactive,
-            render_markdown=render_markdown,
-            new_session=not resume and thread_id is None,
-        )
+    prepared = await _prepare_remote_channel(
+        settings,
+        model,
+        config_dir=config_dir,
+        server_url=server_url,
+        stream=stream,
+        interactive=interactive,
+        render_markdown=render_markdown,
+        new_session=not resume and thread_id is None,
+    )
     try:
-        if thread_id:
-            prepared.channel.select_thread(conversation, thread_id)
-            await prepared.channel.show_thread_preview(thread_id)
+        effective_thread = thread_id
+        if effective_thread is None and resume and not conversation:
+            recent = await prepared.channel.runner.list_threads(limit=20)
+            latest_cli = next((item for item in recent if item.channel == "cli"), None)
+            if latest_cli is not None:
+                effective_thread = latest_cli.thread_id
+        if effective_thread:
+            prepared.channel.select_thread(conversation, effective_thread)
+            await prepared.channel.show_thread_preview(effective_thread)
         await prepared.channel.repl(conversation_id=conversation)
     finally:
         await prepared.aclose()
@@ -372,7 +367,9 @@ async def _run_chat_session(
 @app.command()
 def chat(
     model: ModelOption = None,
-    conversation: Annotated[str, typer.Option("--conversation", "-c", help="会话标识。")] = "local",
+    conversation: Annotated[
+        str, typer.Option("--conversation", "-c", help="可选外部会话标识。")
+    ] = "",
     thread: Annotated[
         str | None, typer.Option("--thread", "-t", help="继续指定的历史会话 thread_id。")
     ] = None,
@@ -384,9 +381,6 @@ def chat(
     raw: Annotated[bool, typer.Option("--raw", help="关闭 Markdown 渲染，按纯文本输出。")] = False,
     resume: Annotated[
         bool, typer.Option("--resume", help="续接该会话标识上次的持久化对话。")
-    ] = False,
-    local: Annotated[
-        bool, typer.Option("--local", help="单进程本地运行（不拉起后台 serve）。")
     ] = False,
     server: Annotated[
         str | None, typer.Option("--server", help="连接到已运行的 doudou serve 地址。")
@@ -407,7 +401,6 @@ def chat(
                 interactive=not no_confirm,
                 render_markdown=not raw,
                 resume=resume,
-                local=local,
                 server_url=server,
                 config_dir=config_dir,
             )
@@ -489,13 +482,12 @@ def threads(
         await _run_chat_session(
             settings,
             model=model,
-            conversation=selected.conversation_id or "local",
+            conversation=selected.conversation_id or "",
             thread_id=selected.thread_id,
             stream=not no_stream,
             interactive=not no_confirm,
             render_markdown=not raw,
             resume=True,
-            local=False,
             server_url=server,
             config_dir=config_dir,
         )
@@ -517,14 +509,11 @@ def voice_listen(
     ctx: typer.Context,
     model: ModelOption = None,
     conversation: Annotated[
-        str, typer.Option("--conversation", "-c", help="语音会话标识。")
-    ] = "voice-local",
+        str, typer.Option("--conversation", "-c", help="可选外部会话标识。")
+    ] = "",
     no_confirm: Annotated[
         bool,
         typer.Option("--no-confirm", help="不询问，直接同意有副作用的工具执行。"),
-    ] = False,
-    local: Annotated[
-        bool, typer.Option("--local", help="单进程本地运行（不拉起后台 serve）。")
     ] = False,
     server: Annotated[
         str | None, typer.Option("--server", help="连接到已运行的 doudou serve 地址。")
@@ -550,23 +539,14 @@ def voice_listen(
     settings = _load(config_dir, log_level=log_level, default_log_level="WARNING")
 
     async def _run() -> None:
-        if local:
-            prepared = await _prepare_channel(
-                settings,
-                model,
-                stream=True,
-                interactive=not no_confirm,
-                quiet=False,
-            )
-        else:
-            prepared = await _prepare_remote_channel(
-                settings,
-                model,
-                config_dir=config_dir,
-                server_url=server,
-                stream=True,
-                interactive=not no_confirm,
-            )
+        prepared = await _prepare_remote_channel(
+            settings,
+            model,
+            config_dir=config_dir,
+            server_url=server,
+            stream=True,
+            interactive=not no_confirm,
+        )
         try:
             assistant = VoiceAssistant(
                 settings,
@@ -680,7 +660,9 @@ def ask(
         ),
     ] = None,
     model: ModelOption = None,
-    conversation: Annotated[str, typer.Option("--conversation", "-c", help="会话标识。")] = "local",
+    conversation: Annotated[
+        str, typer.Option("--conversation", "-c", help="可选外部会话标识。")
+    ] = "",
     no_stream: Annotated[bool, typer.Option("--no-stream", help="关闭流式输出。")] = False,
     no_confirm: Annotated[
         bool,
